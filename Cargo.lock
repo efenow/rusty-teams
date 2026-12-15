@@ -1531,12 +1531,15 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "clap",
+ "futures-util",
  "graph",
  "serde_json",
  "session",
  "store",
  "teams-core",
  "tokio",
+ "tokio-tungstenite",
+ "url",
 ]
 
 [[package]]

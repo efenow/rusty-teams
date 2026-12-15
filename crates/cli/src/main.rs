@@ -1,4 +1,5 @@
 mod cache_commands;
+mod edu_capture;
 mod edu_probe;
 
 use std::path::PathBuf;
@@ -52,10 +53,13 @@ enum Command {
         #[arg(long)]
         redirect_uri: Option<String>,
     },
+    /// After opening Assignments in the Teams tab: which tokens and services it uses. Ids hidden.
+    EduCapture,
 }
 
 async fn run(arguments: Arguments) -> BoxedResult<()> {
     let started = Instant::now();
+    let endpoint = arguments.endpoint.clone();
     let graph = Graph::new(Session::connect(&arguments.endpoint).await?);
     match arguments.command {
         Command::Me => {
@@ -81,6 +85,7 @@ async fn run(arguments: Arguments) -> BoxedResult<()> {
             chat_limit,
         } => cache_commands::sync(graph, database, chat_limit).await?,
         Command::Open { title, database } => cache_commands::open(graph, database, &title).await?,
+        Command::EduCapture => edu_capture::run(graph.session(), &endpoint).await,
         Command::Edu {
             client_id,
             redirect_uri,

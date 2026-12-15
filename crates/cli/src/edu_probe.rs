@@ -117,7 +117,7 @@ async fn report_scopes(session: &Session, scope: &Scope) -> bool {
 }
 
 /// The `scp` claim of a JWT access token, split into scope names.
-fn scopes_of(token: &str) -> Vec<String> {
+pub fn scopes_of(token: &str) -> Vec<String> {
     let payload = token.split('.').nth(1).unwrap_or_default();
     let claims: Value = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload.trim_end_matches('='))
@@ -138,7 +138,7 @@ fn scopes_of(token: &str) -> Vec<String> {
 
 /// Only the machine-readable part of an error: AADSTS codes, OAuth error names, or "error".
 /// Sign-in errors can name the tenant, so their text is never printed.
-fn error_code(text: &str) -> String {
+pub fn error_code(text: &str) -> String {
     let codes: Vec<&str> = text
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
         .filter(|word| {
@@ -209,10 +209,18 @@ impl<'a> Probe<'a> {
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
-        match self.session.send(request, &self.scope).await {
-            Ok(response) => Answer {
-                status: response.status,
-                body: response.body,
+        // `batch`, not `send`: `send` turns 4xx into an error and the status would be lost.
+        match self.session.batch(&[request], &self.scope).await {
+            Ok(mut responses) if !responses.is_empty() => {
+                let response = responses.remove(0);
+                Answer {
+                    status: response.status,
+                    body: response.body,
+                }
+            }
+            Ok(_) => Answer {
+                status: 0,
+                body: Value::Null,
             },
             Err(error) => {
                 println!("  (request failed: {})", error_code(&error.to_string()));
