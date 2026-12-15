@@ -35,6 +35,9 @@ const EDU_SCOPES: [&str; 14] = [
     "TeamsAppInstallation.ReadForUser",
     "Team.ReadBasic.All",
 ];
+const ASSIGNMENTS_API: &str = "api://8f348934-64be-4bb2-bc16-c54c96789f43";
+const ASSIGNMENTS_SERVICE: &str = "https://assignments.onenote.com";
+const ASSIGNMENT_FIELDS: &str = "id,classId,status,dueDateTime,closeDateTime,allowLateSubmissions,allowStudentsToAddResourcesToSubmission";
 const MAX_PAGES: usize = 5;
 const MAX_TEAMS: usize = 60;
 const SAMPLE_ASSIGNMENTS: usize = 3;
@@ -84,6 +87,9 @@ pub async fn run(session: &Session, options: Options) {
 
     println!("\n== c. Assignments web app hosted in a tab");
     probe.assignments_hosting().await;
+
+    println!("\n== d. Assignments service ({ASSIGNMENTS_SERVICE}) with the Assignments SSO token");
+    Probe::service(session).read_all().await;
 }
 
 /// Prints the Graph scopes of a fresh token for `scope`; false when there is no token.
@@ -196,11 +202,37 @@ impl Answer {
 struct Probe<'a> {
     session: &'a Session,
     scope: Scope,
+    /// Education API roots: Graph's `education` or the Assignments service's `edu`.
+    v1: String,
+    beta: String,
 }
 
 impl<'a> Probe<'a> {
     fn new(session: &'a Session, scope: Scope) -> Self {
-        Probe { session, scope }
+        Probe {
+            session,
+            scope,
+            v1: format!("{GRAPH}/v1.0/education"),
+            beta: format!("{GRAPH}/beta/education"),
+        }
+    }
+
+    /// The Assignments service with the Assignments app's Teams SSO token; drive URLs keep Graph.
+    fn service(session: &'a Session) -> Self {
+        Probe {
+            session,
+            scope: Scope::new(ASSIGNMENTS_API, ".default"),
+            v1: format!("{ASSIGNMENTS_SERVICE}/api/v1.0/edu"),
+            beta: format!("{ASSIGNMENTS_SERVICE}/api/beta/edu"),
+        }
+    }
+
+    fn scope_for(&self, url: &str) -> Scope {
+        if url.starts_with(GRAPH) && !self.v1.starts_with(GRAPH) {
+            Scope::graph(".default")
+        } else {
+            self.scope.clone()
+        }
     }
 
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Answer {
@@ -210,7 +242,7 @@ impl<'a> Probe<'a> {
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect();
         // `batch`, not `send`: `send` turns 4xx into an error and the status would be lost.
-        match self.session.batch(&[request], &self.scope).await {
+        match self.session.batch(&[request], &self.scope_for(url)).await {
             Ok(mut responses) if !responses.is_empty() => {
                 let response = responses.remove(0);
                 Answer {
@@ -248,10 +280,12 @@ impl<'a> Probe<'a> {
     }
 
     async fn read_all(&self) {
+        if self.v1.starts_with(GRAPH) {
+            self.read_team_types().await;
+        }
         self.read_role().await;
-        self.read_team_types().await;
         let classes = self.read_classes().await;
-        let assignments = self.read_assignments().await;
+        let assignments = self.read_assignments(&classes).await;
         for (class_id, assignment_id) in assignments.iter().take(SAMPLE_ASSIGNMENTS) {
             self.read_assignment(class_id, assignment_id).await;
         }
@@ -259,10 +293,7 @@ impl<'a> Probe<'a> {
             self.read_class_extras(class_id).await;
         }
         let rubrics = self
-            .get(
-                &format!("{GRAPH}/v1.0/education/me/rubrics?$select=id"),
-                &[],
-            )
+            .get(&format!("{}/me/rubrics?$select=id", self.v1), &[])
             .await;
         println!(
             "GET education/me/rubrics: {} ({} items)",
@@ -271,7 +302,7 @@ impl<'a> Probe<'a> {
         );
         let reflect = self
             .get(
-                &format!("{GRAPH}/beta/education/reports/reflectCheckInResponses?$top=1"),
+                &format!("{}/reports/reflectCheckInResponses?$top=1", self.beta),
                 &[],
             )
             .await;
@@ -283,10 +314,7 @@ impl<'a> Probe<'a> {
 
     async fn read_role(&self) {
         let me = self
-            .get(
-                &format!("{GRAPH}/v1.0/education/me?$select=primaryRole"),
-                &[],
-            )
+            .get(&format!("{}/me?$select=primaryRole", self.v1), &[])
             .await;
         let role = me
             .body
@@ -351,10 +379,7 @@ impl<'a> Probe<'a> {
 
     async fn read_classes(&self) -> Vec<String> {
         let (answer, classes) = self
-            .get_all(
-                &format!("{GRAPH}/v1.0/education/me/classes?$select=id"),
-                &[],
-            )
+            .get_all(&format!("{}/me/classes?$select=id", self.v1), &[])
             .await;
         println!(
             "GET education/me/classes: {} ({} classes)",
@@ -362,10 +387,7 @@ impl<'a> Probe<'a> {
             classes.len()
         );
         let taught = self
-            .get(
-                &format!("{GRAPH}/v1.0/education/me/taughtClasses?$select=id"),
-                &[],
-            )
+            .get(&format!("{}/me/taughtClasses?$select=id", self.v1), &[])
             .await;
         println!(
             "GET education/me/taughtClasses: {} ({} classes)",
@@ -379,16 +401,36 @@ impl<'a> Probe<'a> {
     }
 
     /// Returns (class id, assignment id) pairs, assigned ones first.
-    async fn read_assignments(&self) -> Vec<(String, String)> {
-        let url = format!(
-            "{GRAPH}/v1.0/education/me/assignments?$select=id,classId,status,dueDateTime,closeDateTime,allowLateSubmissions,allowStudentsToAddResourcesToSubmission"
-        );
-        let (answer, assignments) = self.get_all(&url, &[PREFER_ALL_STATES]).await;
+    async fn read_assignments(&self, classes: &[String]) -> Vec<(String, String)> {
+        let url = format!("{}/me/assignments?$select={ASSIGNMENT_FIELDS}", self.v1);
+        let (answer, mut assignments) = self.get_all(&url, &[PREFER_ALL_STATES]).await;
         println!(
             "GET education/me/assignments: {} ({} assignments)",
             answer.summary(),
             assignments.len()
         );
+        if !answer.ok() {
+            for class_id in classes {
+                let url = format!(
+                    "{}/classes/{class_id}/assignments?$select={ASSIGNMENT_FIELDS}",
+                    self.v1
+                );
+                let (answer, mut found) = self.get_all(&url, &[PREFER_ALL_STATES]).await;
+                println!(
+                    "GET classes/{{id}}/assignments: {} ({} assignments)",
+                    answer.summary(),
+                    found.len()
+                );
+                for assignment in &mut found {
+                    if let Some(fields) = assignment.as_object_mut() {
+                        fields
+                            .entry("classId")
+                            .or_insert_with(|| Value::String(class_id.clone()));
+                    }
+                }
+                assignments.extend(found);
+            }
+        }
         let now = chrono::Utc::now();
         let mut statuses = BTreeMap::new();
         let mut flags = BTreeMap::new();
@@ -430,7 +472,7 @@ impl<'a> Probe<'a> {
         println!("  flags: {}", tally(&flags));
         let beta = self
             .get(
-                &format!("{GRAPH}/beta/education/me/assignments?$top=1&$select=id"),
+                &format!("{}/me/assignments?$top=1&$select=id", self.beta),
                 &[],
             )
             .await;
@@ -454,7 +496,7 @@ impl<'a> Probe<'a> {
     }
 
     async fn read_assignment(&self, class_id: &str, assignment_id: &str) {
-        let base = format!("{GRAPH}/v1.0/education/classes/{class_id}/assignments/{assignment_id}");
+        let base = format!("{}/classes/{class_id}/assignments/{assignment_id}", self.v1);
         println!("sample assignment:");
         let assignment = self
             .get(&format!("{base}?$expand=resources"), &[PREFER_ALL_STATES])
@@ -567,7 +609,7 @@ impl<'a> Probe<'a> {
     }
 
     async fn read_class_extras(&self, class_id: &str) {
-        let class = format!("{GRAPH}/v1.0/education/classes/{class_id}");
+        let class = format!("{}/classes/{class_id}", self.v1);
         for (label, url) in [
             (
                 "class assignmentCategories",
@@ -579,7 +621,7 @@ impl<'a> Probe<'a> {
             ),
             (
                 "beta class modules (Classwork)",
-                format!("{GRAPH}/beta/education/classes/{class_id}/modules?$select=id,status"),
+                format!("{}/classes/{class_id}/modules?$select=id,status", self.beta),
             ),
             ("class members", format!("{class}/members?$select=id")),
         ] {
