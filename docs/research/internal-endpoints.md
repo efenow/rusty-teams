@@ -239,6 +239,17 @@ Sanitised capture of `https://teams.live.com/v2/` (2026-11-30). Query strings, a
 Message list JSON matches the work chatsvc shape (`messagetype`, `content`, `from`, `originalarrivaltime`, …). CSA updates expose `chats[].id`. Personal page-fetch attaches `X-Skypetoken` from consumer authz inside the tab; Rust never holds that token. Sign-in ready looks for a fresh `auth.fl.teams.microsoft.com` MSAL access token in page storage. Middle-tier (`/api/mt/…`) calls need the separate page MSAL token for `mtsvc.fl.teams.microsoft.com` (also never held in Rust). `msgapi.teams.live.com` was not called.
 
 
+## Teams for Education (probe only so far)
+
+Read only, from `crates/cli/src/edu_probe.rs` and `crates/cli/src/edu_capture.rs` (`teams-probe edu`, `teams-probe edu-capture`). No app code calls these yet.
+
+| Host + path | Method | Module | Used for | R/W | Graph? |
+|---|---|---|---|---|---|
+| `assignments.onenote.com/api/...` (paths not confirmed) | GET | `crates/cli/src/edu_capture.rs` | find the Assignments service paths | R | yes - Graph `education/*`, but the Teams web token has no `Edu*` scope (probe, 2026-12-15) |
+| `127.0.0.1:{port}/json/list` and the frame's debugger socket | GET, WebSocket | `crates/cli/src/edu_capture.rs` | read the Assignments frame's own requests as path templates | R | no |
+
+Token audiences (not requests): `api://8f348934-64be-4bb2-bc16-c54c96789f43` (Assignments app, Teams SSO; scopes `EduAssignments.Read`, `EduAssignments.ReadWrite`, `EduCurricula.Read`, `EduCurricula.ReadWrite`), `https://onenote.com`. Credentials may go to `onenote.com` (`crates/session/src/trusted_url.rs`).
+
 ## Open follow-ups
 
 - Graph calls above live in `chatsvc` and `calling`, not in the `graph` crate.

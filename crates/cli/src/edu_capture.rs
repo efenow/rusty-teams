@@ -10,8 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use session::{App, Scope, Session};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use session::{App, Request, Scope, Session};
 use tokio_tungstenite::tungstenite::Message;
 
 /// Lists the access tokens in Teams web's MSAL cache as "clientId scopes", without secrets or accounts.
@@ -39,6 +38,15 @@ const FRAME_SCRIPT: &str = r#"(() => {
   }
   return {resources: performance.getEntriesByType('resource').map((entry) => entry.name), tokens};
 })()"#;
+
+const ASSIGNMENTS_API: &str = "api://8f348934-64be-4bb2-bc16-c54c96789f43";
+/// Read-only guesses at the Assignments service, mirroring Graph's education paths.
+const SERVICE_GUESSES: [&str; 4] = [
+    "https://assignments.onenote.com/api/v1.0/edu/me/assignments",
+    "https://assignments.onenote.com/api/v1.0/edu/me/classes",
+    "https://assignments.onenote.com/api/v1.0/me/assignments",
+    "https://assignments.onenote.com/api/beta/edu/me/assignments",
+];
 
 /// Resources the Assignments tab may ask Teams for with Teams SSO.
 const SSO_RESOURCES: [&str; 4] = [
@@ -105,21 +113,55 @@ pub async fn run(session: &Session, endpoint: &str) {
         }
     }
 
+    println!("\n== Assignments service with the Assignments SSO token (guessed paths)");
+    let scope = Scope::new(ASSIGNMENTS_API, ".default");
+    for url in SERVICE_GUESSES {
+        let mut request = Request::get(url);
+        request.headers = vec![("Accept".to_owned(), "application/json".to_owned())];
+        match session.batch(&[request], &scope).await {
+            Ok(responses) => {
+                for response in responses {
+                    let items = response
+                        .body
+                        .get("value")
+                        .and_then(Value::as_array)
+                        .map(Vec::len);
+                    let code = response
+                        .body
+                        .pointer("/error/code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    println!(
+                        "  {}: {} {code} items={}",
+                        path_template(url).unwrap_or_default(),
+                        response.status,
+                        items.map_or("-".to_owned(), |count| count.to_string())
+                    );
+                }
+            }
+            Err(error) => println!(
+                "  {}: failed: {}",
+                path_template(url).unwrap_or_default(),
+                crate::edu_probe::error_code(&error.to_string())
+            ),
+        }
+    }
+
     println!("\n== Frames and pages in the browser");
-    let targets = match list_targets(endpoint).await {
+    let targets = match session::list_targets(endpoint).await {
         Ok(targets) => targets,
         Err(error) => {
-            println!("  cannot list targets: {error}");
+            println!(
+                "  cannot list targets: {}",
+                crate::edu_probe::error_code(&error.to_string())
+            );
             return;
         }
     };
     let mut other_hosts = 0;
     for target in &targets {
-        let url = target
-            .get("url")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let kind = target.get("type").and_then(Value::as_str).unwrap_or("-");
+        let url = target.url.as_str();
+        let kind = target.kind.as_str();
         let Some(template) = path_template(url) else {
             other_hosts += 1;
             continue;
@@ -128,7 +170,7 @@ pub async fn run(session: &Session, endpoint: &str) {
         if !url.contains("assignments") && !url.contains("onenote") {
             continue;
         }
-        let Some(socket) = target.get("webSocketDebuggerUrl").and_then(Value::as_str) else {
+        let Some(socket) = target.websocket_url.as_deref() else {
             println!("  (no debugger url)");
             continue;
         };
@@ -291,33 +333,6 @@ fn path_template(url: &str) -> Option<String> {
         format!("?{}", names.into_iter().collect::<Vec<_>>().join("&"))
     };
     Some(format!("{host}/{}{query}", path.join("/")))
-}
-
-async fn list_targets(endpoint: &str) -> Result<Vec<Value>, String> {
-    let parsed = url::Url::parse(endpoint).map_err(|error| error.to_string())?;
-    let address = format!(
-        "{}:{}",
-        parsed.host_str().unwrap_or("127.0.0.1"),
-        parsed.port_or_known_default().unwrap_or(9222)
-    );
-    let mut stream = tokio::net::TcpStream::connect(&address)
-        .await
-        .map_err(|error| error.to_string())?;
-    stream
-        .write_all(format!("GET /json/list HTTP/1.0\r\nHost: {address}\r\n\r\n").as_bytes())
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut answer = Vec::new();
-    stream
-        .read_to_end(&mut answer)
-        .await
-        .map_err(|error| error.to_string())?;
-    let text = String::from_utf8_lossy(&answer);
-    let body = text
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body)
-        .unwrap_or_default();
-    serde_json::from_str(body).map_err(|error| error.to_string())
 }
 
 async fn evaluate(socket_url: &str, expression: &str) -> Result<Value, String> {

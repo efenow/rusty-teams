@@ -20,7 +20,7 @@ impl HostRule {
     }
 }
 
-pub const MICROSOFT_HOSTS: [HostRule; 12] = [
+pub const MICROSOFT_HOSTS: [HostRule; 13] = [
     HostRule::Domain("microsoft.com"),
     HostRule::Domain("cloud.microsoft"),
     HostRule::Domain("microsoft365.com"),
@@ -31,6 +31,8 @@ pub const MICROSOFT_HOSTS: [HostRule; 12] = [
     HostRule::Domain("skype.com"),
     HostRule::Domain("sharepoint.com"),
     HostRule::Domain("onedrive.com"),
+    // Teams for Education: the Assignments service and OneNote class notebooks.
+    HostRule::Domain("onenote.com"),
     HostRule::Domain("live.com"),
     HostRule::Domain("mcas.ms"),
 ];
@@ -130,6 +132,8 @@ mod tests {
             "https://teams.cloud.microsoft/api/mt/emea/beta/users"
         ));
         assert!(may_carry_credentials("https://contoso.sharepoint.com/x"));
+        assert!(may_carry_credentials("https://assignments.onenote.com/api"));
+        assert!(!may_carry_credentials("https://onenote.com.evil.com/"));
         assert!(may_carry_credentials(
             "wss://go.trouter.teams.microsoft.com/v4"
         ));
