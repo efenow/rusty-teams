@@ -1,4 +1,5 @@
 mod cache_commands;
+mod edu_probe;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -42,6 +43,15 @@ enum Command {
         #[arg(long)]
         database: Option<PathBuf>,
     },
+    /// Read-only education check: granted scopes, status codes and counts, no content.
+    Edu {
+        /// Try this Entra client id for the Assignments nested-app token.
+        #[arg(long)]
+        client_id: Option<String>,
+        /// Try this nested-app redirect URI instead of the built-in guesses.
+        #[arg(long)]
+        redirect_uri: Option<String>,
+    },
 }
 
 async fn run(arguments: Arguments) -> BoxedResult<()> {
@@ -71,6 +81,19 @@ async fn run(arguments: Arguments) -> BoxedResult<()> {
             chat_limit,
         } => cache_commands::sync(graph, database, chat_limit).await?,
         Command::Open { title, database } => cache_commands::open(graph, database, &title).await?,
+        Command::Edu {
+            client_id,
+            redirect_uri,
+        } => {
+            edu_probe::run(
+                graph.session(),
+                edu_probe::Options {
+                    client_id,
+                    redirect_uri,
+                },
+            )
+            .await
+        }
     }
     eprintln!("done in {} ms", started.elapsed().as_millis());
     Ok(())
