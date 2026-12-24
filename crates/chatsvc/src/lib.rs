@@ -15,6 +15,7 @@ pub mod compose_copilot;
 pub mod conversations;
 pub mod copilot;
 pub mod drafts;
+pub mod education;
 pub mod emotions;
 mod error;
 pub mod forward;

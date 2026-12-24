@@ -239,16 +239,22 @@ Sanitised capture of `https://teams.live.com/v2/` (2026-11-30). Query strings, a
 Message list JSON matches the work chatsvc shape (`messagetype`, `content`, `from`, `originalarrivaltime`, …). CSA updates expose `chats[].id`. Personal page-fetch attaches `X-Skypetoken` from consumer authz inside the tab; Rust never holds that token. Sign-in ready looks for a fresh `auth.fl.teams.microsoft.com` MSAL access token in page storage. Middle-tier (`/api/mt/…`) calls need the separate page MSAL token for `mtsvc.fl.teams.microsoft.com` (also never held in Rust). `msgapi.teams.live.com` was not called.
 
 
-## Teams for Education (probe only so far)
+## Teams for Education: Assignments service (`assignments.onenote.com/api/v1.0/edu`)
 
-Read only, from `crates/cli/src/edu_probe.rs` and `crates/cli/src/edu_capture.rs` (`teams-probe edu`, `teams-probe edu-capture`). No app code calls these yet.
+Token: Teams web's own client, audience `api://8f348934-64be-4bb2-bc16-c54c96789f43` (the Assignments app; scopes `EduAssignments.Read`, `EduAssignments.ReadWrite`, `EduCurricula.*`). Answers Graph's `education` paths and shapes. Graph could replace every row, but Teams web's Graph token has no `Edu*` scope (403, checked live). Type names carry the prefix `#microsoft.education.assignments.api.`. Module: `crates/chatsvc/src/education/`. Credentials may go to `onenote.com` (`crates/session/src/trusted_url.rs`).
 
-| Host + path | Method | Module | Used for | R/W | Graph? |
-|---|---|---|---|---|---|
-| `assignments.onenote.com/api/...` (paths not confirmed) | GET | `crates/cli/src/edu_capture.rs` | find the Assignments service paths | R | yes - Graph `education/*`, but the Teams web token has no `Edu*` scope (probe, 2026-12-15) |
-| `127.0.0.1:{port}/json/list` and the frame's debugger socket | GET, WebSocket | `crates/cli/src/edu_capture.rs` | read the Assignments frame's own requests as path templates | R | no |
+| Path | Method | Used for | R/W | Checked live |
+|---|---|---|---|---|
+| `/me/classes` | GET | the account's classes (`/me/assignments` is 404 here) | R | yes |
+| `/classes/{c}/assignments`, `/classes/{c}/assignments/{a}?$expand=resources` | GET | assignments of a class, one with its files | R | yes |
+| `/classes/{c}/assignments/{a}/submissions?$expand=outcomes,resources,submittedResources`, `.../submissions/{s}?...` | GET | own submission: state, files, feedback, points | R | list yes, single no |
+| `.../submissions/{s}/setUpResourcesFolder` | POST | folder for the student's files | W | no |
+| `.../submissions/{s}/resources`, `.../resources/{r}` | POST, DELETE | attach and remove a file or link | W | no |
+| `.../submissions/{s}/submit`, `.../unsubmit` | POST | turn in, undo turn in | W | no |
 
-Token audiences (not requests): `api://8f348934-64be-4bb2-bc16-c54c96789f43` (Assignments app, Teams SSO; scopes `EduAssignments.Read`, `EduAssignments.ReadWrite`, `EduCurricula.Read`, `EduCurricula.ReadWrite`), `https://onenote.com`. Credentials may go to `onenote.com` (`crates/session/src/trusted_url.rs`).
+Files go through Graph (`Files.ReadWrite.All`) into the submission's drive folder.
+
+Probe only (`teams-probe edu`, `teams-probe edu-capture` in `crates/cli/src/edu_*.rs`): the read paths above, plus `127.0.0.1:{port}/json/list` and a frame's debugger socket to list the Assignments frame's requests as path templates.
 
 ## Open follow-ups
 

@@ -23,6 +23,26 @@ pub struct DriveFolder {
     pub item_id: String,
 }
 
+impl DriveFolder {
+    /// The ids in a Graph drive item URL (`https://graph.microsoft.com/v1.0/drives/{d}/items/{i}`).
+    pub fn from_item_url(url: &str) -> Option<Self> {
+        let ids = url
+            .strip_prefix(session::GRAPH)?
+            .strip_prefix("/v1.0/drives/")?;
+        let (drive_id, item_id) = ids.split_once("/items/")?;
+        let id = |segment: &str| {
+            let text = percent_encoding::percent_decode_str(segment).decode_utf8();
+            let text = text.ok()?.into_owned();
+            let plain = !text.is_empty() && !text.contains(['/', '?', '#', ':']);
+            plain.then_some(text)
+        };
+        Some(DriveFolder {
+            drive_id: id(drive_id)?,
+            item_id: id(item_id)?,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UploadDestination {
     ChatFiles,
@@ -58,6 +78,16 @@ pub enum Recipient {
 }
 
 impl UploadedFile {
+    /// The Graph URL other services take to point at this file.
+    pub fn item_url(&self) -> String {
+        format!(
+            "{}/v1.0/drives/{}/items/{}",
+            session::GRAPH,
+            self.drive_id,
+            self.item_id
+        )
+    }
+
     pub fn reference(&self) -> Option<FileReference> {
         Some(FileReference {
             attachment_id: etag_guid(&self.etag)?,
@@ -366,6 +396,17 @@ impl Graph {
         ))
     }
 
+    /// The page that opens a drive item in the browser, in its Office app when it has one.
+    pub async fn item_web_url(&self, item: &DriveFolder) -> Result<String> {
+        let url = urls::drive_item(&item.drive_id, &item.item_id);
+        let body = self.get(&url, &Scope::graph(FILES_SCOPE)).await?;
+        body.get("webUrl")
+            .and_then(Value::as_str)
+            .filter(|url| url.starts_with("https://"))
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Download("the file has no web address".into()))
+    }
+
     pub async fn resolve_share(&self, open_url: &str) -> Result<SharedFile> {
         let url = urls::shared_drive_item(&share_id(open_url));
         self.drive_item_request(&url).await
@@ -536,6 +577,25 @@ async fn resume_offset(session: &Session, upload_url: &str, scope: &Scope) -> Op
 
 #[cfg(test)]
 mod tests {
+    use super::DriveFolder;
+
+    #[test]
+    fn item_url_gives_its_ids_back() {
+        let url = crate::urls::drive_item("b!drive_1", "01ITEM");
+        let folder = DriveFolder::from_item_url(&url).unwrap();
+        assert_eq!(folder.drive_id, "b!drive_1");
+        assert_eq!(folder.item_id, "01ITEM");
+        for other in [
+            "https://elsewhere.example/v1.0/drives/d/items/i",
+            "https://graph.microsoft.com.example/v1.0/drives/d/items/i",
+            "https://graph.microsoft.com/v1.0/drives/d/items/",
+            "https://graph.microsoft.com/v1.0/drives/d/items/i/content",
+            "https://graph.microsoft.com/v1.0/me/drive",
+        ] {
+            assert_eq!(DriveFolder::from_item_url(other), None);
+        }
+    }
+
     #[test]
     fn numbered_name_goes_before_the_extension() {
         assert_eq!(super::numbered_name("plan.pdf", 0), "plan.pdf");
