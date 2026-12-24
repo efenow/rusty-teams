@@ -1,24 +1,15 @@
 //! `teams-probe edu`: a read-only check of what the education APIs give the signed-in account.
 //!
 //! Prints scope names, HTTP status codes, error codes, enum values and counts. Never a token,
-//! a name, an id of the user, a class, an assignment or a file, and never content. The one
-//! exception is the Assignments app's Entra client id, which is Microsoft's and the same in
-//! every tenant. Every request is a GET or a token refresh; nothing is created or changed.
+//! a name, an id of the user, a class, an assignment or a file, and never content. Every request is a GET or a token refresh; nothing is created or changed.
 
 use std::collections::BTreeMap;
 
 use base64::Engine;
 use serde_json::Value;
-use session::{App, NestedApp, Request, Scope, Session};
+use session::{App, Request, Scope, Session};
 
 const GRAPH: &str = "https://graph.microsoft.com";
-const ASSIGNMENTS_APP: &str = "66aeee93-507d-479a-a3ef-8f494af43945";
-/// Broker redirect Teams web uses for nested apps (as in `chatsvc::copilot`).
-const BROKER_REDIRECT: &str = "https://teams.cloud.microsoft/v2/authv2";
-const NESTED_REDIRECTS: [&str; 2] = [
-    "brk-multihub://assignments.onenote.com",
-    "brk-multihub://teams.cloud.microsoft",
-];
 const EDU_SCOPES: [&str; 14] = [
     "EduAssignments.ReadBasic",
     "EduAssignments.Read",
@@ -43,52 +34,14 @@ const MAX_TEAMS: usize = 60;
 const SAMPLE_ASSIGNMENTS: usize = 3;
 const PREFER_ALL_STATES: (&str, &str) = ("Prefer", "include-unknown-enum-members");
 
-pub struct Options {
-    pub client_id: Option<String>,
-    pub redirect_uri: Option<String>,
-}
-
-pub async fn run(session: &Session, options: Options) {
-    println!("== a. Graph with the Teams web client's token");
+pub async fn run(session: &Session) {
+    println!("== Graph with the Teams web client's token");
     let teams_scope = Scope::graph(".default");
     if report_scopes(session, &teams_scope).await {
-        Probe::new(session, teams_scope.clone()).read_all().await;
+        Probe::new(session, teams_scope).read_all().await;
     }
 
-    println!("\n== b. Assignments app ({ASSIGNMENTS_APP}): manifest and nested-app token");
-    let probe = Probe::new(session, teams_scope);
-    let mut client_ids = probe.assignments_client_ids().await;
-    if let Some(client_id) = options.client_id {
-        client_ids.insert(0, client_id);
-    }
-    client_ids.dedup();
-    if client_ids.is_empty() {
-        println!("no client id found; pass --client-id to try one");
-    }
-    let redirects: Vec<String> = match options.redirect_uri {
-        Some(redirect) => vec![redirect],
-        None => NESTED_REDIRECTS.iter().map(|uri| uri.to_string()).collect(),
-    };
-    'apps: for client_id in client_ids {
-        for redirect in &redirects {
-            println!("nested app {client_id} with redirect {redirect}");
-            let app = NestedApp {
-                client_id: Box::leak(client_id.clone().into_boxed_str()),
-                redirect_uri: Box::leak(redirect.clone().into_boxed_str()),
-                broker_redirect_uri: BROKER_REDIRECT,
-            };
-            let scope = Scope::graph(".default").for_nested_app(app);
-            if report_scopes(session, &scope).await {
-                Probe::new(session, scope).read_all().await;
-                break 'apps;
-            }
-        }
-    }
-
-    println!("\n== c. Assignments web app hosted in a tab");
-    probe.assignments_hosting().await;
-
-    println!("\n== d. Assignments service ({ASSIGNMENTS_SERVICE}) with the Assignments SSO token");
+    println!("\n== Assignments service ({ASSIGNMENTS_SERVICE}) with the Assignments SSO token");
     Probe::service(session).read_all().await;
 }
 
@@ -638,97 +591,6 @@ impl<'a> Probe<'a> {
                 answer.items().len()
             );
         }
-    }
-
-    /// Entra client ids registered for the Assignments app, from Graph's app catalog.
-    async fn assignments_client_ids(&self) -> Vec<String> {
-        let mut ids = Vec::new();
-        for (label, url) in [
-            (
-                "appCatalogs/teamsApps (v1.0)",
-                format!(
-                    "{GRAPH}/v1.0/appCatalogs/teamsApps?$filter=id eq '{ASSIGNMENTS_APP}'&$expand=appDefinitions"
-                ),
-            ),
-            (
-                "appCatalogs/teamsApps (beta)",
-                format!(
-                    "{GRAPH}/beta/appCatalogs/teamsApps?$filter=id eq '{ASSIGNMENTS_APP}'&$expand=appDefinitions"
-                ),
-            ),
-            (
-                "me/teamwork/installedApps",
-                format!(
-                    "{GRAPH}/v1.0/me/teamwork/installedApps?$expand=teamsAppDefinition&$filter=teamsApp/id eq '{ASSIGNMENTS_APP}'"
-                ),
-            ),
-        ] {
-            let answer = self.get(&url, &[]).await;
-            let found: Vec<String> = answer
-                .items()
-                .iter()
-                .flat_map(|item| {
-                    item.get("appDefinitions")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            item.get("teamsAppDefinition")
-                                .into_iter()
-                                .cloned()
-                                .collect()
-                        })
-                })
-                .filter_map(|definition| {
-                    definition
-                        .pointer("/authorization/clientAppId")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned)
-                })
-                .collect();
-            println!(
-                "GET {label}: {} ({} items, {} client ids)",
-                answer.summary(),
-                answer.items().len(),
-                found.len()
-            );
-            ids.extend(found);
-        }
-        ids
-    }
-
-    /// Where the Assignments tab would load from. Hosts only.
-    async fn assignments_hosting(&self) {
-        let url = format!(
-            "{GRAPH}/beta/appCatalogs/teamsApps?$filter=id eq '{ASSIGNMENTS_APP}'&$expand=appDefinitions"
-        );
-        let answer = self.get(&url, &[]).await;
-        let definition = answer
-            .items()
-            .first()
-            .and_then(|app| app.pointer("/appDefinitions/0").cloned());
-        match definition {
-            Some(definition) => {
-                let permissions = definition
-                    .pointer("/authorization/requiredPermissionSet/resourceSpecificPermissions")
-                    .and_then(Value::as_array)
-                    .map(Vec::len)
-                    .unwrap_or(0);
-                println!(
-                    "manifest found: version={} resource-specific permissions={permissions}",
-                    definition
-                        .get("version")
-                        .and_then(Value::as_str)
-                        .unwrap_or("-")
-                );
-            }
-            None => println!(
-                "manifest not readable with this token ({})",
-                answer.summary()
-            ),
-        }
-        println!(
-            "embedding needs a TeamsJS host and the tab's content URL; checked in phase 2, not by this probe"
-        );
     }
 }
 
