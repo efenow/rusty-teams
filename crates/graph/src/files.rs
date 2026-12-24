@@ -178,6 +178,31 @@ pub fn share_id(url: &str) -> String {
     format!("u!{}", URL_SAFE_NO_PAD.encode(url))
 }
 
+/// A download link opens the file without a sign-in, so an error only names its host.
+fn without_download_link(error: session::Error) -> session::Error {
+    match error {
+        session::Error::Api {
+            status,
+            url,
+            message,
+            body,
+        } => session::Error::Api {
+            status,
+            url: url
+                .split(['?', '#'])
+                .next()
+                .unwrap_or_default()
+                .splitn(4, '/')
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("/"),
+            message,
+            body,
+        },
+        other => other,
+    }
+}
+
 /// Inclusive ranges of at most `chunk` bytes that cover `total` bytes.
 pub fn download_ranges(total: u64, chunk: u64) -> Vec<(u64, u64)> {
     let mut ranges = Vec::new();
@@ -448,7 +473,8 @@ impl Graph {
         let answer = self
             .session()
             .send(request, &Scope::graph(FILES_SCOPE))
-            .await?;
+            .await
+            .map_err(without_download_link)?;
         if start > 0 && answer.status != 206 {
             return Err(Error::Download(format!(
                 "range ignored (HTTP {})",
@@ -458,13 +484,11 @@ impl Graph {
         Ok(decode_binary(download_url, answer)?.bytes)
     }
 
-    pub async fn delete_uploaded(&self, file: &UploadedFile) -> Result<()> {
-        self.drive_session(file.home_drive)?
-            .request(
-                Method::Delete,
-                &urls::drive_item(&file.drive_id, &file.item_id),
+    pub async fn delete_uploaded(&self, drive_id: &str, item_id: &str, etag: &str) -> Result<()> {
+        self.session()
+            .send(
+                delete_request(drive_id, item_id, etag),
                 &Scope::graph(FILES_SCOPE),
-                None,
             )
             .await?;
         Ok(())
@@ -520,6 +544,14 @@ fn share_error(error: session::Error) -> Error {
         }
         other => other.into(),
     }
+}
+
+fn delete_request(drive_id: &str, item_id: &str, etag: &str) -> Request {
+    let mut request = Request::delete(urls::drive_item(drive_id, item_id));
+    if !etag.is_empty() {
+        request.headers.push(("If-Match".into(), etag.into()));
+    }
+    request
 }
 
 /// A file in the home drive gets a specific-people link like Teams creates for a guest's chat
@@ -611,6 +643,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn discarding_an_upload_only_deletes_the_uploaded_version() {
+        let etag = r#""{GUID},2""#;
+        let request = delete_request("drive", "item", etag);
+        assert_eq!(request.method, Method::Delete);
+        assert_eq!(request.url, urls::drive_item("drive", "item"));
+        assert_eq!(request.headers, [("If-Match".to_owned(), etag.to_owned())]);
+    }
+
+    #[test]
     fn etag_guid_is_the_part_between_braces() {
         assert_eq!(
             etag_guid("\"{4F2A9C1E-0B7D-4C3A-9E55-1A2B3C4D5E6F},3\""),
@@ -629,6 +670,19 @@ mod tests {
         assert_eq!(share_id("a?>"), "u!YT8-");
         let id = share_id("https://contoso.sharepoint.com/:w:/r/sites/x/Doc.docx?d=w1&csf=1");
         assert!(id.starts_with("u!") && !id.contains(['=', '+', '/']));
+    }
+
+    #[test]
+    fn a_failed_download_does_not_show_the_link() {
+        let error = session::Error::api(
+            403,
+            "https://contoso.sharepoint.com/_layouts/15/download.aspx?tempauth=secret",
+            json!("expired"),
+        );
+        assert_eq!(
+            without_download_link(error).to_string(),
+            "HTTP 403: \"expired\" (https://contoso.sharepoint.com)"
+        );
     }
 
     #[test]

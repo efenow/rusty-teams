@@ -11,6 +11,8 @@ pub enum WorkLabel {
     /// Too late: the teacher takes no more work.
     NotTurnedIn,
     TurnedIn,
+    /// Turned in after the due date.
+    TurnedInLate,
     Returned,
     ReturnedForRevision,
     Excused,
@@ -80,10 +82,17 @@ pub fn work_state(item: &WorkItem, now: DateTime<Utc>) -> WorkState {
             editable(WorkLabel::PastDue, by_date, TurnInKind::Late)
         }
         SubmissionStatus::Working => editable(WorkLabel::Open, by_date, TurnInKind::First),
-        SubmissionStatus::Submitted => WorkState {
-            can_undo: open,
-            ..state(WorkLabel::TurnedIn, WorkTab::Completed)
-        },
+        SubmissionStatus::Submitted => {
+            let dates = item.assignment.due_at.zip(submission.submitted_at);
+            let label = match dates {
+                Some((due, submitted)) if submitted > due => WorkLabel::TurnedInLate,
+                _ => WorkLabel::TurnedIn,
+            };
+            WorkState {
+                can_undo: open,
+                ..state(label, WorkTab::Completed)
+            }
+        }
         // Still to do, unless it is too late to do it.
         SubmissionStatus::Reassigned => {
             let tab = if open { by_date } else { WorkTab::Completed };
@@ -97,12 +106,31 @@ pub fn work_state(item: &WorkItem, now: DateTime<Utc>) -> WorkState {
     }
 }
 
-fn finished_at(submission: Option<&Submission>) -> Option<DateTime<Utc>> {
-    let submission = submission?;
-    submission.returned_at.max(submission.submitted_at)
+/// Files of the student that the server does not list as turned in. Read from the submission
+/// each time, so the warning outlives a restart.
+pub fn missing_files(submission: &Submission) -> Vec<String> {
+    if submission.status != SubmissionStatus::Submitted {
+        return Vec::new();
+    }
+    let mut held: Vec<&str> = submission
+        .submitted_resources
+        .iter()
+        .map(|resource| resource.name.as_str())
+        .collect();
+    let mut is_held = |name: &str| {
+        let index = held.iter().position(|other| *other == name);
+        index.map(|index| held.swap_remove(index)).is_some()
+    };
+    submission
+        .resources
+        .iter()
+        .filter(|resource| !is_held(&resource.name))
+        .map(|resource| resource.name.clone())
+        .collect()
 }
 
-/// Upcoming: next due first, undated last. The other tabs: newest first.
+/// As in Teams, every tab goes by due date: next first in Upcoming, newest first in the others.
+/// Work without a date comes last.
 pub fn sort_tab(tab: WorkTab, items: &mut [&WorkItem]) {
     items.sort_by(|left, right| {
         let due = |item: &WorkItem| item.assignment.due_at;
@@ -111,10 +139,7 @@ pub fn sort_tab(tab: WorkTab, items: &mut [&WorkItem]) {
             WorkTab::Upcoming => (due(left).is_none(), due(left))
                 .cmp(&(due(right).is_none(), due(right)))
                 .then_with(by_name),
-            WorkTab::PastDue => due(right).cmp(&due(left)).then_with(by_name),
-            WorkTab::Completed => finished_at(right.submission.as_ref())
-                .cmp(&finished_at(left.submission.as_ref()))
-                .then_with(by_name),
+            WorkTab::PastDue | WorkTab::Completed => due(right).cmp(&due(left)).then_with(by_name),
         }
     });
 }

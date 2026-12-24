@@ -47,6 +47,7 @@ pub enum QueryScope {
     Chats,
     Channels,
     Files,
+    Meetings,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,9 +81,12 @@ impl QueryRequest {
     }
 
     fn is_contextual(&self) -> bool {
-        self.filters
-            .iter()
-            .any(|filter| matches!(filter, MessageFilter::InChat { .. }))
+        self.filters.iter().any(|filter| {
+            matches!(
+                filter,
+                MessageFilter::InChat { .. } | MessageFilter::InChannel { .. }
+            )
+        })
     }
 
     fn query_type(&self) -> &'static str {
@@ -96,6 +100,7 @@ impl QueryRequest {
             QueryScope::Chats => "Chats",
             QueryScope::Channels => "Channels",
             QueryScope::Files => "Files",
+            QueryScope::Meetings => "Meetings",
         }
     }
 }
@@ -178,6 +183,7 @@ pub(super) fn query_body(
             request.size,
         )],
         QueryScope::Files => vec![file_entity(&plain_query, request.from, request.size)],
+        QueryScope::Meetings => vec![event_entity(&plain_query, request.from, request.size)],
     };
     json!({
         "EntityRequests": entity_requests,
@@ -237,6 +243,20 @@ fn file_entity(query: &Value, from: usize, size: usize) -> Value {
     json!({
         "entityType": "File",
         "contentSources": ["OneDriveBusiness", "Exchange"],
+        "query": query,
+        "from": from,
+        "size": size,
+    })
+}
+
+/// `MEETING_SEARCH` of the Teams web client.
+fn event_entity(query: &Value, from: usize, size: usize) -> Value {
+    json!({
+        "entityType": "Event",
+        "contentSources": ["Exchange"],
+        "supportedResultSourceFormats": ["EntityData"],
+        "preferredResultSourceFormat": "EntityData",
+        "fields": [],
         "query": query,
         "from": from,
         "size": size,
@@ -376,6 +396,21 @@ mod tests {
     }
 
     #[test]
+    fn meetings_are_asked_for_as_the_web_client_does() {
+        let request = QueryRequest::new("sync", QueryScope::Meetings).page(25);
+        let body = query_body(&request, "user", "session", "request");
+        let entity = &body["EntityRequests"][0];
+        assert_eq!(entity["entityType"], "Event");
+        assert_eq!(entity["contentSources"], json!(["Exchange"]));
+        assert_eq!(entity["preferredResultSourceFormat"], "EntityData");
+        assert_eq!((&entity["from"], &entity["size"]), (&json!(25), &json!(25)));
+        assert_eq!(
+            body["scenario"]["Dimensions"][0]["DimensionValue"],
+            "Meetings"
+        );
+    }
+
+    #[test]
     fn find_in_chat_is_a_contextual_query() {
         let request = QueryRequest::new("x", QueryScope::Messages).with_filters(vec![
             MessageFilter::InChat {
@@ -386,6 +421,24 @@ mod tests {
         assert_eq!(
             body["scenario"]["Dimensions"][0]["DimensionValue"],
             "ContextualTypeahead"
+        );
+    }
+
+    #[test]
+    fn find_in_channel_scopes_the_number_without_excluding_channel_posts() {
+        let request = QueryRequest::new("48217", QueryScope::Messages).with_filters(vec![
+            MessageFilter::InChannel {
+                thread_id: "19:reviews@thread.tacv2".to_owned(),
+            },
+        ]);
+        let body = query_body(&request, "user", "session", "request");
+        assert_eq!(
+            body["scenario"]["Dimensions"][0]["DimensionValue"],
+            "ContextualTypeahead"
+        );
+        assert_eq!(
+            body["EntityRequests"][0]["query"]["queryString"],
+            "NOT (isClientSoftDeleted:TRUE) AND clientthreadid:19:reviews@thread.tacv2 AND 48217"
         );
     }
 }

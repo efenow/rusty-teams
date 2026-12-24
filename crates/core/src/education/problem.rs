@@ -27,6 +27,8 @@ pub enum WorkProblem {
     UploadFailed,
     NotAttached,
     NotRemoved,
+    /// The request went out, and nothing tells whether the server took it.
+    Unclear,
     /// The server took the request, but still shows the old state.
     NotConfirmed,
     Refused(Option<u16>),

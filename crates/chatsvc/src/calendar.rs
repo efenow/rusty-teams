@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use chrono::{DateTime, NaiveDateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -8,17 +10,27 @@ use session::{ApiResponse, Method, Request, Session};
 use crate::cards::{CardTransport, DEFAULT_MT_REGION, SessionCardTransport, spaces_scope};
 use crate::error::{Error, Result};
 
+mod all_day;
 mod availability;
+mod event_change;
 mod merge;
+mod other_calendars;
 mod reminders;
 mod schedule;
 
-pub use availability::{BusyTime, PersonSchedule, parse_schedules};
-pub use merge::{HomeCalendar, merge_calendar_events, normalize_join_url};
+pub use all_day::all_day_date;
+pub use availability::{BusyTime, PersonSchedule, ScheduleItem, parse_schedules};
+pub use event_change::{EventChange, EventReminder, ProposedTime};
+pub use merge::{HomeCalendar, merge_calendar_events, normalize_join_url, same_meeting};
+pub use other_calendars::{
+    OtherCalendar, missing_permission, parse_graph_events, parse_group_calendars,
+    parse_mailbox_calendars,
+};
 pub use reminders::{Reminder, parse_reminders};
 pub use schedule::{
-    Attendee, CreatedEvent, NewEvent, Repeat, Reply, new_event_body, new_event_body_with_join,
-    parse_created_event,
+    Attendee, CreatedEvent, EventOptions, NewEvent, Repeat, Reply, all_day_zone, event_update_body,
+    new_event_body, new_event_body_with_join, parse_created_event, reusable_event_text,
+    split_event_body,
 };
 
 const QUERY_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
@@ -52,6 +64,9 @@ pub enum CalendarSource {
     CalDav,
     /// Read-only ICS subscription (holidays, shared links).
     Ics,
+    /// Read-only: another calendar of the mailbox (holidays, shared) or a Microsoft 365 group
+    /// calendar, read through Graph.
+    OutlookOther,
 }
 
 impl CalendarSource {
@@ -61,7 +76,13 @@ impl CalendarSource {
             CalendarSource::Google => "Google",
             CalendarSource::CalDav => "CalDAV",
             CalendarSource::Ics => "ICS",
+            CalendarSource::OutlookOther => "Outlook calendars",
         }
+    }
+
+    /// Events the app can show but not answer, change or delete.
+    pub fn is_read_only(self) -> bool {
+        matches!(self, CalendarSource::Ics | CalendarSource::OutlookOther)
     }
 
     pub fn is_outlook(self) -> bool {
@@ -106,6 +127,14 @@ pub struct CalendarEvent {
     pub organizer_name: Option<String>,
     pub organizer_address: Option<String>,
     pub ical_uid: Option<String>,
+    /// Graph/Teams event `type`: singleInstance, occurrence, exception or seriesMaster.
+    pub event_type: Option<String>,
+    /// The event is the master of a recurring series, from `type` or `isSeriesMaster`.
+    pub is_series_master: bool,
+    pub last_modified: Option<DateTime<Utc>>,
+    pub time_zone: Option<String>,
+    /// Graph `sensitivity`: normal, personal, private or confidential.
+    pub sensitivity: Option<String>,
     pub response: ResponseType,
     pub show_as: ShowAs,
     pub dial_in: Option<DialIn>,
@@ -130,6 +159,13 @@ pub struct CalendarEvent {
     pub web_link: Option<String>,
     /// Display name of the calendar that owns the event (Google).
     pub calendar_name: Option<String>,
+    /// Outlook category names, first one colors the event.
+    pub categories: Vec<String>,
+    /// The user's own Outlook reminder. `None` until the event's details are read.
+    pub reminder: Option<EventReminder>,
+    /// Whether the organizer lets invited people propose another time. `None` until the details
+    /// are read.
+    pub allow_time_proposals: Option<bool>,
 }
 
 impl CalendarEvent {
@@ -164,6 +200,11 @@ impl Default for CalendarEvent {
             organizer_name: None,
             organizer_address: None,
             ical_uid: None,
+            event_type: None,
+            is_series_master: false,
+            last_modified: None,
+            time_zone: None,
+            sensitivity: None,
             response: ResponseType::default(),
             show_as: ShowAs::default(),
             dial_in: None,
@@ -182,6 +223,9 @@ impl Default for CalendarEvent {
             source_link: None,
             web_link: None,
             calendar_name: None,
+            categories: Vec::new(),
+            reminder: None,
+            allow_time_proposals: None,
         }
     }
 }
@@ -221,13 +265,37 @@ pub struct Calendar<T: CardTransport = SessionCardTransport> {
     transport: T,
     url: String,
     create_url: String,
-    prefer_classic: AtomicBool,
+    prefer_classic: Arc<AtomicBool>,
     mt_region: String,
+}
+
+/// In the 401 for a mailbox on an on-premises Exchange server, sent even when the token is valid.
+const BACKEND_REFUSAL: &str = "Office365 backend request";
+
+static ROUTE_CHOICES: LazyLock<Mutex<HashMap<Option<String>, Arc<AtomicBool>>>> =
+    LazyLock::new(Mutex::default);
+
+/// Callers build a new `Calendar` per request, so the route that worked is kept per tenant.
+fn shared_route_choice(tenant: Option<&str>) -> Arc<AtomicBool> {
+    ROUTE_CHOICES
+        .lock()
+        .unwrap()
+        .entry(tenant.map(str::to_owned))
+        .or_default()
+        .clone()
+}
+
+fn backend_refused(response: &ApiResponse) -> bool {
+    response.status == 401
+        && text(&response.body, "message").is_some_and(|message| message.contains(BACKEND_REFUSAL))
 }
 
 impl Calendar<SessionCardTransport> {
     pub fn new(session: &Session) -> Self {
-        Calendar::with_transport(SessionCardTransport::new(session), DEFAULT_MT_REGION)
+        let mut calendar =
+            Calendar::with_transport(SessionCardTransport::new(session), DEFAULT_MT_REGION);
+        calendar.prefer_classic = shared_route_choice(session.tenant());
+        calendar
     }
 }
 
@@ -235,7 +303,7 @@ impl<T: CardTransport> Calendar<T> {
     pub fn with_transport(transport: T, mt_region: &str) -> Self {
         Calendar {
             transport,
-            prefer_classic: AtomicBool::new(false),
+            prefer_classic: Arc::new(AtomicBool::new(false)),
             url: format!(
                 "https://teams.cloud.microsoft/api/mt/{mt_region}/v2.1/me/calendars/calendarView"
             ),
@@ -305,7 +373,7 @@ impl<T: CardTransport> Calendar<T> {
             .transport
             .send(Request::get(first.clone()), spaces_scope())
             .await?;
-        if !matches!(response.status, 403 | 404) {
+        if !matches!(response.status, 403 | 404) && !backend_refused(&response) {
             return Ok((response, first));
         }
         match self
@@ -405,6 +473,37 @@ fn thread_id(entry: &Value) -> Option<String> {
     })
 }
 
+fn event_type(entry: &Value) -> Option<String> {
+    text(entry, "eventType").or_else(|| text(entry, "type"))
+}
+
+fn is_series_master(entry: &Value) -> bool {
+    event_type(entry)
+        .as_deref()
+        .is_some_and(|kind| kind.eq_ignore_ascii_case("seriesMaster"))
+        || flag(entry, "isSeriesMaster")
+}
+
+fn last_modified(entry: &Value) -> Option<DateTime<Utc>> {
+    time(entry, "lastModifiedTime").or_else(|| time(entry, "lastModifiedDateTime"))
+}
+
+fn time_zone(entry: &Value) -> Option<String> {
+    text(entry, "eventTimeZone")
+        .or_else(|| text(entry, "originalStartTimeZone"))
+        .or_else(|| {
+            entry
+                .pointer("/start/timeZone")
+                .and_then(Value::as_str)
+                .filter(|zone| !zone.is_empty())
+                .map(str::to_owned)
+        })
+}
+
+fn sensitivity(entry: &Value) -> Option<String> {
+    text(entry, "sensitivity").map(|value| value.to_ascii_lowercase())
+}
+
 fn response_type(entry: &Value) -> ResponseType {
     if flag(entry, "isOrganizer") {
         return ResponseType::Organizer;
@@ -425,14 +524,42 @@ fn response_type(entry: &Value) -> ResponseType {
     }
 }
 
+fn categories(entry: &Value) -> Vec<String> {
+    entry
+        .get("categories")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn show_as(entry: &Value) -> ShowAs {
-    match text(entry, "showAs").as_deref() {
-        Some("Free") => ShowAs::Free,
-        Some("Tentative") => ShowAs::Tentative,
-        Some("Oof") => ShowAs::OutOfOffice,
-        Some("WorkingElsewhere") => ShowAs::WorkingElsewhere,
+    // Teams writes "Oof", Graph "oof".
+    match text(entry, "showAs")
+        .map(|value| value.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("free") => ShowAs::Free,
+        Some("tentative") => ShowAs::Tentative,
+        Some("oof") => ShowAs::OutOfOffice,
+        Some("workingelsewhere") => ShowAs::WorkingElsewhere,
         _ => ShowAs::Busy,
     }
+}
+
+fn reminder(entry: &Value) -> Option<EventReminder> {
+    if !entry.get("isReminderOn")?.as_bool()? {
+        return Some(EventReminder::Off);
+    }
+    let minutes = entry.get("reminderMinutesBeforeStart")?.as_u64()?;
+    Some(EventReminder::MinutesBefore(u32::try_from(minutes).ok()?))
+}
+
+fn allow_time_proposals(entry: &Value) -> Option<bool> {
+    entry.get("allowNewTimeProposals")?.as_bool()
 }
 
 fn location_text(entry: &Value) -> Option<String> {
@@ -548,9 +675,10 @@ fn normalize_preview_whitespace(preview: &str) -> String {
 }
 
 pub fn strip_html(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
+    let shown = schedule::without_hidden_parts(input);
+    let mut out = String::with_capacity(shown.len());
     let mut in_tag = false;
-    for character in input.chars() {
+    for character in shown.chars() {
         match character {
             '<' => {
                 in_tag = true;
@@ -569,13 +697,63 @@ pub fn strip_html(input: &str) -> String {
 }
 
 fn html_entities(input: &str) -> String {
-    input
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        // Entity names and numeric references are short; only look ahead a bounded window
+        // so a body full of bare ampersands stays linear.
+        let window_end = after
+            .char_indices()
+            .nth(33)
+            .map_or(after.len(), |(index, _)| index);
+        if let Some(end) = after[..window_end].find(';')
+            && let Some(decoded) = decode_entity(&after[..end])
+        {
+            out.push_str(&decoded);
+            rest = &after[end + 1..];
+            continue;
+        }
+        out.push('&');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_entity(entity: &str) -> Option<String> {
+    let named = match entity {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" | "#39" => "'",
+        "nbsp" => " ",
+        "ndash" => "–",
+        "mdash" => "—",
+        "lsquo" => "‘",
+        "rsquo" => "’",
+        "ldquo" => "“",
+        "rdquo" => "”",
+        "hellip" => "…",
+        "copy" => "©",
+        "reg" => "®",
+        "trade" => "™",
+        "euro" => "€",
+        "pound" => "£",
+        _ => {
+            let code = entity.strip_prefix('#')?;
+            let value = if let Some(hex) = code.strip_prefix('x').or_else(|| code.strip_prefix('X'))
+            {
+                u32::from_str_radix(hex, 16).ok()?
+            } else {
+                code.parse::<u32>().ok()?
+            };
+            return char::from_u32(value).map(|character| character.to_string());
+        }
+    };
+    Some(named.to_owned())
 }
 
 pub fn truncate_preview(preview: &str) -> String {
@@ -590,23 +768,25 @@ pub fn truncate_preview(preview: &str) -> String {
     cut
 }
 
+fn series_kind(kind: &str) -> bool {
+    matches!(
+        kind.to_ascii_lowercase().as_str(),
+        "occurrence" | "exception" | "seriesmaster"
+    )
+}
+
 fn series_flag(entry: &Value) -> bool {
     if flag(entry, "isRecurring") || flag(entry, "isSeriesMaster") {
         return true;
     }
-    match text(entry, "eventType")
-        .or_else(|| text(entry, "type"))
-        .as_deref()
-    {
-        Some("occurrence" | "exception" | "seriesMaster") => true,
-        _ => {
-            entry
-                .get("seriesMasterId")
-                .and_then(Value::as_str)
-                .is_some()
-                || entry.get("recurrence").is_some()
-        }
+    if event_type(entry).as_deref().is_some_and(series_kind) {
+        return true;
     }
+    entry
+        .get("seriesMasterId")
+        .and_then(Value::as_str)
+        .is_some()
+        || entry.get("recurrence").is_some()
 }
 
 fn series_master_id(entry: &Value) -> Option<String> {
@@ -641,6 +821,15 @@ pub fn response_counts_from_attendees(entry: &Value) -> Option<AttendeeResponseC
 
 /// Merge Graph / detail fields into a calendar event without wiping list data.
 pub fn apply_event_details(event: &mut CalendarEvent, entry: &Value) {
+    let modified = last_modified(entry);
+    if let (Some(current), Some(incoming)) = (event.last_modified, modified)
+        && incoming < current
+    {
+        return;
+    }
+    if let Some(subject) = text(entry, "subject").filter(|value| !value.is_empty()) {
+        event.subject = subject;
+    }
     if entry.get("location").is_some() || entry.get("locationDisplayName").is_some() {
         event.location = location_text(entry);
     }
@@ -650,8 +839,41 @@ pub fn apply_event_details(event: &mut CalendarEvent, entry: &Value) {
     if let Some(html) = body_html_text(entry) {
         event.body_html = Some(html);
     }
+    if let Some(uid) = text(entry, "iCalUId")
+        .or_else(|| text(entry, "iCalUid"))
+        .or_else(|| text(entry, "iCalUID"))
+    {
+        event.ical_uid = Some(uid);
+    }
+    if let Some(modified) = modified {
+        event.last_modified = Some(modified);
+    }
+    if let Some(zone) = time_zone(entry) {
+        event.time_zone = Some(zone);
+    }
+    if let Some(sensitivity) = sensitivity(entry) {
+        event.sensitivity = Some(sensitivity);
+    }
+    if let Some(cancelled) = entry.get("isCancelled").and_then(Value::as_bool) {
+        event.cancelled = cancelled;
+    }
+    if let Some(kind) = event_type(entry) {
+        event.series = event.series || series_kind(&kind);
+        event.event_type = Some(kind);
+    }
+    if entry.get("showAs").is_some_and(Value::is_string) {
+        event.show_as = show_as(entry);
+    }
+    if entry.get("categories").is_some_and(Value::is_array) {
+        event.categories = categories(entry);
+    }
+    event.reminder = reminder(entry).or(event.reminder);
+    event.allow_time_proposals = allow_time_proposals(entry).or(event.allow_time_proposals);
     if series_flag(entry) {
         event.series = true;
+    }
+    if is_series_master(entry) {
+        event.is_series_master = true;
     }
     if let Some(master) = series_master_id(entry) {
         event.series_master_id = Some(master);
@@ -689,6 +911,22 @@ pub fn apply_event_details(event: &mut CalendarEvent, entry: &Value) {
     }
 }
 
+/// Title and times of an event read from Graph. The calendar grid takes them from the listing, a
+/// form that opens for an edit needs those of right now.
+pub fn apply_event_schedule(event: &mut CalendarEvent, entry: &Value) {
+    let moment = |key: &str| {
+        let utc = entry.pointer(&format!("/{key}/timeZone"))?.as_str()? == "UTC";
+        utc.then(|| time(entry.get(key)?, "dateTime")).flatten()
+    };
+    if let Some(subject) = text(entry, "subject") {
+        event.subject = subject;
+    }
+    if let (Some(start), Some(end)) = (moment("start"), moment("end")) {
+        event.start = start;
+        event.end = end;
+    }
+}
+
 fn parse_event(entry: &Value) -> Option<CalendarEvent> {
     let join_url = text(entry, "skypeTeamsMeetingUrl").or_else(|| text(entry, "joinUrl"));
     let (source, account_id, calendar_id, sources) = CalendarEvent::outlook_defaults();
@@ -707,6 +945,11 @@ fn parse_event(entry: &Value) -> Option<CalendarEvent> {
         ical_uid: text(entry, "iCalUid")
             .or_else(|| text(entry, "iCalUId"))
             .or_else(|| text(entry, "iCalUID")),
+        event_type: event_type(entry),
+        is_series_master: is_series_master(entry),
+        last_modified: last_modified(entry),
+        time_zone: time_zone(entry),
+        sensitivity: sensitivity(entry),
         response: response_type(entry),
         show_as: show_as(entry),
         dial_in: dial_in(entry),
@@ -725,6 +968,9 @@ fn parse_event(entry: &Value) -> Option<CalendarEvent> {
         source_link: None,
         web_link: None,
         calendar_name: None,
+        categories: categories(entry),
+        reminder: reminder(entry),
+        allow_time_proposals: allow_time_proposals(entry),
     })
 }
 
@@ -752,6 +998,33 @@ mod tests {
     }
 
     #[test]
+    fn details_bring_the_users_own_settings_and_keep_what_they_leave_out() {
+        let mut event = CalendarEvent::default();
+        apply_event_details(
+            &mut event,
+            &serde_json::json!({
+                "showAs": "oof",
+                "isReminderOn": true,
+                "reminderMinutesBeforeStart": 15,
+                "categories": ["Blue category"],
+                "allowNewTimeProposals": false,
+            }),
+        );
+        let read = event.clone();
+        assert_eq!(read.show_as, ShowAs::OutOfOffice);
+        assert_eq!(read.reminder, Some(EventReminder::MinutesBefore(15)));
+        assert_eq!(read.categories, ["Blue category"]);
+        assert_eq!(read.allow_time_proposals, Some(false));
+        apply_event_details(&mut event, &serde_json::json!({"bodyPreview": ""}));
+        assert_eq!(event, read);
+        apply_event_details(
+            &mut event,
+            &serde_json::json!({"isReminderOn": false, "reminderMinutesBeforeStart": 15}),
+        );
+        assert_eq!(event.reminder, Some(EventReminder::Off));
+    }
+
+    #[test]
     fn meet_now_join_url_prefers_the_join_link() {
         let body = serde_json::json!({"value": {
             "links": {"join": "https://teams.microsoft.com/l/meetup-join/19%3ameeting_a%40thread.v2/0"},
@@ -770,6 +1043,28 @@ mod tests {
     use session::Scope;
 
     use super::*;
+
+    #[test]
+    fn an_edit_opens_with_the_times_the_server_has_now() {
+        let mut event = CalendarEvent {
+            subject: "Old".into(),
+            ..Default::default()
+        };
+        let entry = serde_json::json!({
+            "subject": "Moved",
+            "start": {"dateTime": "2026-12-24T09:00:00.0000000", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-24T10:30:00.0000000", "timeZone": "UTC"},
+        });
+        apply_event_schedule(&mut event, &entry);
+        assert_eq!(event.subject, "Moved");
+        assert_eq!(event.start.to_rfc3339(), "2026-12-24T09:00:00+00:00");
+        assert_eq!(event.end.to_rfc3339(), "2026-12-24T10:30:00+00:00");
+        // A time in another zone, or half an answer, changes nothing.
+        let before = (event.start, event.end);
+        let local = serde_json::json!({"start": {"dateTime": "2026-01-01T09:00:00", "timeZone": "W. Europe Standard Time"}});
+        apply_event_schedule(&mut event, &local);
+        assert_eq!((event.start, event.end), before);
+    }
 
     #[test]
     fn rooms_are_not_attendees() {
@@ -854,6 +1149,22 @@ mod tests {
     fn strip_html_flattens_markup_for_peek_preview() {
         assert_eq!(strip_html("<p>Hello&nbsp;<b>team</b></p>"), "Hello team");
         assert_eq!(strip_html("<p>NEUE</p><p>Agenda</p>"), "NEUE Agenda");
+        assert_eq!(
+            strip_html("<p>O&#8217;Brien &amp;lt;x&amp;gt;</p>"),
+            "O’Brien &lt;x&gt;"
+        );
+        let outlook = concat!(
+            "<html><head><meta charset=\"utf-8\">",
+            "<style type=\"text/css\" style=\"display:none;\"> P {margin-top:0;} </style></head>",
+            "<body><!-- p.x {color:red} --><style>.b > i {}</style><p>Agenda</p></body></html>",
+        );
+        assert_eq!(strip_html(outlook), "Agenda");
+        assert_eq!(strip_html("<header>Plan</header> a <style>b"), "Plan a b");
+        let style_in_comment = "<!-- <style> --><p>Agenda</p><style>p {}</style>é";
+        assert_eq!(strip_html(style_in_comment), "Agenda é");
+        let uppercase = "<HTML><HEAD>x</HEAD><STYLE>p {}</Style><P>İ Agenda</P></HTML>";
+        assert_eq!(strip_html(uppercase), "İ Agenda");
+        assert_eq!(strip_html("<header>Plan</header></head>"), "Plan");
         assert_eq!(truncate_preview(&"x".repeat(4_100)).chars().count(), 4_001);
     }
 
@@ -861,6 +1172,7 @@ mod tests {
     fn apply_event_details_fills_missing_peek_fields() {
         let mut event = CalendarEvent {
             object_id: "a".into(),
+            subject: "Old title".into(),
             start: Utc.with_ymd_and_hms(2026, 10, 12, 8, 30, 0).unwrap(),
             end: Utc.with_ymd_and_hms(2026, 10, 12, 9, 0, 0).unwrap(),
             ..Default::default()
@@ -868,6 +1180,7 @@ mod tests {
         apply_event_details(
             &mut event,
             &serde_json::json!({
+                "subject": "New title",
                 "bodyPreview": "Notes",
                 "location": {"displayName": "Room A"},
                 "type": "seriesMaster",
@@ -879,6 +1192,7 @@ mod tests {
                 "onlineMeeting": {"joinUrl": "https://teams.microsoft.com/l/meetup-join/z"}
             }),
         );
+        assert_eq!(event.subject, "New title");
         assert_eq!(event.body_preview.as_deref(), Some("Notes"));
         assert_eq!(event.location.as_deref(), Some("Room A"));
         assert!(event.series);
@@ -1059,6 +1373,104 @@ mod tests {
     }
 
     #[test]
+    fn series_master_is_read_from_the_flag_or_the_type() {
+        let body = serde_json::json!({"value": [
+            {
+                "objectId": "a",
+                "startTime": "2026-10-12T08:30:00Z",
+                "endTime": "2026-10-12T09:00:00Z",
+                "isSeriesMaster": true
+            },
+            {
+                "objectId": "b",
+                "startTime": "2026-10-12T08:30:00Z",
+                "endTime": "2026-10-12T09:00:00Z",
+                "eventType": "SeriesMaster"
+            }
+        ]});
+        let events = parse_calendar_events(&body);
+        assert!(events[0].series);
+        assert!(events[0].is_series_master);
+        assert_eq!(events[0].event_type, None);
+        assert!(events[1].series);
+        assert!(events[1].is_series_master);
+        assert_eq!(events[1].event_type.as_deref(), Some("SeriesMaster"));
+    }
+
+    #[test]
+    fn stale_details_do_not_overwrite_a_newer_event() {
+        let current = Utc.with_ymd_and_hms(2026, 10, 12, 8, 0, 0).unwrap();
+        let mut event = CalendarEvent {
+            subject: "Current title".into(),
+            cancelled: true,
+            last_modified: Some(current),
+            ..Default::default()
+        };
+        apply_event_details(
+            &mut event,
+            &serde_json::json!({
+                "subject": "Old title",
+                "isCancelled": false,
+                "lastModifiedDateTime": "2026-10-12T07:00:00Z",
+                "bodyPreview": "Old notes",
+            }),
+        );
+        assert_eq!(event.subject, "Current title");
+        assert!(event.cancelled);
+        assert_eq!(event.last_modified, Some(current));
+        assert_eq!(event.body_preview, None);
+    }
+
+    #[test]
+    fn calendar_details_parse_and_merge_into_events() {
+        let mut event = CalendarEvent::default();
+        apply_event_details(
+            &mut event,
+            &serde_json::json!({
+                "iCalUId": "uid-details",
+                "type": "seriesMaster",
+                "lastModifiedDateTime": "2026-10-12T07:15:00Z",
+                "originalStartTimeZone": "Europe/Zurich",
+                "sensitivity": "Private",
+                "isCancelled": true,
+                "attendees": [
+                    {"emailAddress": {"name": "Ada", "address": "ada@x.ch"},
+                     "status": {"response": "accepted"}, "type": "required"}
+                ]
+            }),
+        );
+        assert_eq!(event.ical_uid.as_deref(), Some("uid-details"));
+        assert_eq!(event.event_type.as_deref(), Some("seriesMaster"));
+        assert!(event.series);
+        assert!(event.is_series_master);
+        assert_eq!(
+            event.last_modified,
+            Some(Utc.with_ymd_and_hms(2026, 10, 12, 7, 15, 0).unwrap())
+        );
+        assert_eq!(event.time_zone.as_deref(), Some("Europe/Zurich"));
+        assert_eq!(event.sensitivity.as_deref(), Some("private"));
+        assert!(event.cancelled);
+        assert_eq!(event.attendees.len(), 1);
+        assert_eq!(event.attendees[0].name, "Ada");
+    }
+
+    #[test]
+    fn categories_are_read_in_order() {
+        let body = serde_json::json!({"value": [
+            {
+                "objectId": "a",
+                "startTime": "2026-10-12T08:30:00Z",
+                "endTime": "2026-10-12T09:00:00Z",
+                "categories": ["Orange category", "", "Travel"]
+            },
+            {"objectId": "b", "startTime": "2026-10-12T08:30:00Z", "endTime": "2026-10-12T09:00:00Z"}
+        ]});
+        let events = parse_calendar_events(&body);
+        assert_eq!(events[0].categories, ["Orange category", "Travel"]);
+        assert!(events[1].categories.is_empty());
+    }
+
+    #[test]
     fn the_free_busy_status_is_read_and_defaults_to_busy() {
         let entry = |show_as: &str| {
             serde_json::json!({
@@ -1161,6 +1573,67 @@ mod tests {
                 assert_eq!(sent[1].1, spaces_scope());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_backend_refusal_goes_to_the_classic_route_and_stays_there() {
+        let start = Utc.with_ymd_and_hms(2026, 10, 12, 0, 0, 0).unwrap();
+        let calendar = Calendar::with_transport(
+            Canned {
+                statuses: vec![401, 200, 200],
+                body: serde_json::json!({
+                    "message": "Failed to execute Office365 backend request GetCalendarViewRequest_User. Request Method: GET, Response Status Code: Unauthorized"
+                }),
+                sent: Mutex::new(Vec::new()),
+            },
+            "emea",
+        );
+        for _ in 0..2 {
+            let reply = calendar
+                .view_response(start, start + Duration::days(7))
+                .await
+                .unwrap();
+            assert_eq!(reply.status, 200);
+        }
+        let classic: Vec<bool> = calendar
+            .transport
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(req, _)| req.url.contains("/beta/me/calendarEvents?"))
+            .collect();
+        assert_eq!(classic, [false, true, true]);
+    }
+
+    #[tokio::test]
+    async fn any_other_401_is_returned_and_the_route_stays() {
+        let start = Utc.with_ymd_and_hms(2026, 10, 12, 0, 0, 0).unwrap();
+        let calendar = Calendar::with_transport(
+            Canned {
+                statuses: vec![401, 200],
+                body: serde_json::json!({"message": "Unauthorized"}),
+                sent: Mutex::new(Vec::new()),
+            },
+            "emea",
+        );
+        for expected in [401, 200] {
+            let reply = calendar
+                .view_response(start, start + Duration::days(7))
+                .await
+                .unwrap();
+            assert_eq!(reply.status, expected);
+        }
+        let sent = calendar.transport.sent.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert!(sent.iter().all(|(req, _)| req.url.contains("/v2.1/")));
+    }
+
+    #[test]
+    fn the_route_choice_is_shared_per_tenant() {
+        shared_route_choice(Some("route-choice-test-a")).store(true, Ordering::Relaxed);
+        assert!(shared_route_choice(Some("route-choice-test-a")).load(Ordering::Relaxed));
+        assert!(!shared_route_choice(Some("route-choice-test-b")).load(Ordering::Relaxed));
     }
 
     #[tokio::test]

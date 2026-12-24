@@ -18,6 +18,7 @@ use crate::error::{Error, Result};
 const BASE: &str = "https://assignments.onenote.com/api/v1.0/edu";
 const AUDIENCE: &str = "api://8f348934-64be-4bb2-bc16-c54c96789f43";
 const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_');
+const ASSIGNMENT_PARTS: &str = "$expand=resources,categories";
 const SUBMISSION_PARTS: &str = "$expand=outcomes,resources,submittedResources";
 /// More pages than any class fills. It stops a next link that points at itself.
 const MAX_PAGES: usize = 40;
@@ -157,9 +158,14 @@ impl<T: EducationTransport> Education<T> {
 
     /// A student only sees assignments given to them.
     pub async fn assignments(&self, class_id: &str) -> Result<Vec<Assignment>> {
-        let items = self
-            .all(format!("{}/assignments", class_url(class_id)))
-            .await?;
+        let url = format!("{}/assignments", class_url(class_id));
+        let items = match self.all(format!("{url}?{ASSIGNMENT_PARTS}")).await {
+            // The parts only save requests later: a service that refuses them still lists.
+            Err(Error::Session(session::Error::Api {
+                status: 400 | 501, ..
+            })) => self.all(url).await?,
+            read => read?,
+        };
         Ok(items
             .iter()
             .filter_map(|item| parse_assignment(class_id, item))
@@ -168,20 +174,21 @@ impl<T: EducationTransport> Education<T> {
 
     pub async fn assignment(&self, class_id: &str, assignment_id: &str) -> Result<Assignment> {
         let url = format!(
-            "{}?$expand=resources",
+            "{}?{ASSIGNMENT_PARTS}",
             assignment_url(class_id, assignment_id)
         );
         let body = self.one(get(url)).await?;
         parse_assignment(class_id, &body).ok_or_else(|| unexpected("assignment"))
     }
 
-    /// The signed-in student's submission of each assignment, in the given order. A submission
-    /// that could not be read is an error in its place, never a guess.
-    pub async fn own_submissions(
+    /// The submissions of each assignment the account may see, in the given order: a student's
+    /// own, or everybody's for an owner of the class. One that could not be read is an error in
+    /// its place, never a guess.
+    pub async fn submissions(
         &self,
         class_id: &str,
         assignment_ids: &[String],
-    ) -> Result<Vec<Result<Option<Submission>>>> {
+    ) -> Result<Vec<Result<Vec<Submission>>>> {
         let requests: Vec<Request> = assignment_ids
             .iter()
             .map(|id| {
@@ -204,8 +211,9 @@ impl<T: EducationTransport> Education<T> {
                 let items = body.get("value").and_then(Value::as_array);
                 Ok(items
                     .ok_or_else(|| unexpected("list"))?
-                    .first()
-                    .and_then(parse_submission))
+                    .iter()
+                    .filter_map(parse_submission)
+                    .collect())
             })
             .collect())
     }

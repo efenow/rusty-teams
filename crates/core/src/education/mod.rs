@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 pub use problem::WorkProblem;
 use problem::may_have_been_done;
-pub use rules::{TurnInKind, WorkLabel, WorkState, WorkTab, sort_tab, work_state};
+pub use rules::{TurnInKind, WorkLabel, WorkState, WorkTab, missing_files, sort_tab, work_state};
 
 use crate::error::Result;
 
@@ -41,11 +41,11 @@ pub trait WorkRemote {
     async fn classes(&self) -> Result<Vec<EduClass>>;
     async fn assignments(&self, class_id: &str) -> Result<Vec<Assignment>>;
     async fn assignment(&self, class_id: &str, assignment_id: &str) -> Result<Assignment>;
-    async fn own_submissions(
+    async fn submissions(
         &self,
         class_id: &str,
         assignment_ids: &[String],
-    ) -> Result<Vec<Result<Option<Submission>>>>;
+    ) -> Result<Vec<Result<Vec<Submission>>>>;
     async fn submission(&self, path: &SubmissionPath) -> Result<Submission>;
     async fn set_up_folder(&self, path: &SubmissionPath) -> Result<String>;
     async fn upload(
@@ -76,14 +76,14 @@ impl WorkRemote for Graph {
         Ok(client.assignment(class_id, assignment_id).await?)
     }
 
-    async fn own_submissions(
+    async fn submissions(
         &self,
         class_id: &str,
         assignment_ids: &[String],
-    ) -> Result<Vec<Result<Option<Submission>>>> {
+    ) -> Result<Vec<Result<Vec<Submission>>>> {
         let client = Education::new(self.session());
-        let read = client.own_submissions(class_id, assignment_ids).await?;
-        Ok(read.into_iter().map(|submission| Ok(submission?)).collect())
+        let read = client.submissions(class_id, assignment_ids).await?;
+        Ok(read.into_iter().map(|list| Ok(list?)).collect())
     }
 
     async fn submission(&self, path: &SubmissionPath) -> Result<Submission> {
@@ -108,7 +108,9 @@ impl WorkRemote for Graph {
     }
 
     async fn delete_upload(&self, file: &UploadedFile) -> Result<()> {
-        Ok(self.delete_uploaded(file).await?)
+        Ok(self
+            .delete_uploaded(&file.drive_id, &file.item_id, &file.etag)
+            .await?)
     }
 
     async fn add_resource(&self, path: &SubmissionPath, resource: &NewResource) -> Result<()> {
@@ -157,7 +159,24 @@ pub struct ClassWork {
     pub loaded_at: Option<DateTime<Utc>>,
 }
 
-pub async fn load_class_work<R: WorkRemote>(remote: &R, now: DateTime<Utc>) -> Result<ClassWork> {
+/// The submission of `me` among those the account may see. An owner of a class sees everybody's:
+/// somebody else's must never show, or be changed, as the own one.
+fn own_submission(submissions: Vec<Submission>, me: &str) -> Option<Submission> {
+    let alone = submissions.len() == 1;
+    submissions
+        .into_iter()
+        .find(|submission| match &submission.owner_id {
+            Some(owner) => owner.eq_ignore_ascii_case(me),
+            None => alone,
+        })
+}
+
+/// Reads the assignments of every class. `me` is the user id of the signed-in student.
+pub async fn load_class_work<R: WorkRemote>(
+    remote: &R,
+    me: &str,
+    now: DateTime<Utc>,
+) -> Result<ClassWork> {
     let classes = remote.classes().await?;
     let mut work = ClassWork {
         loaded_at: Some(now),
@@ -184,15 +203,19 @@ pub async fn load_class_work<R: WorkRemote>(remote: &R, now: DateTime<Utc>) -> R
             Vec::new()
         } else {
             remote
-                .own_submissions(&class.id, &ids)
+                .submissions(&class.id, &ids)
                 .await
                 .unwrap_or_default()
         };
         let mut submissions = submissions.into_iter();
         for assignment in shown {
+            let submission = submissions
+                .next()
+                .and_then(Result::ok)
+                .and_then(|list| own_submission(list, me));
             work.items.push(WorkItem {
                 assignment,
-                submission: submissions.next().and_then(Result::ok).flatten(),
+                submission,
             });
         }
     }
@@ -203,6 +226,7 @@ pub async fn load_class_work<R: WorkRemote>(remote: &R, now: DateTime<Utc>) -> R
 /// The assignment with its files, and the submission as the server has it now.
 pub async fn load_work_item<R: WorkRemote>(
     remote: &R,
+    me: &str,
     class_id: &str,
     assignment_id: &str,
 ) -> std::result::Result<WorkItem, WorkProblem> {
@@ -211,14 +235,14 @@ pub async fn load_work_item<R: WorkRemote>(
         .await
         .map_err(|error| WorkProblem::of(&error))?;
     let ids = [assignment_id.to_owned()];
-    let submission = remote
-        .own_submissions(class_id, &ids)
+    let submissions = remote
+        .submissions(class_id, &ids)
         .await
-        .and_then(|mut read| read.pop().unwrap_or(Ok(None)))
+        .and_then(|mut read| read.pop().unwrap_or_else(|| Ok(Vec::new())))
         .map_err(|error| WorkProblem::of(&error))?;
     Ok(WorkItem {
         assignment,
-        submission,
+        submission: own_submission(submissions, me),
     })
 }
 
@@ -265,6 +289,24 @@ async fn read<R: WorkRemote>(
         .map_err(|error| WorkProblem::of(&error))
 }
 
+/// Reads the submission until `done` holds, and returns it as the last read gave it. `None` when
+/// the last read failed: an earlier one may be out of date by then.
+async fn check<R: WorkRemote>(
+    remote: &R,
+    path: &SubmissionPath,
+    done: impl Fn(&Submission) -> bool,
+) -> Option<Submission> {
+    let mut last = None;
+    for pause in CHECK_PAUSES {
+        tokio::time::sleep(pause).await;
+        last = remote.submission(path).await.ok();
+        if last.as_ref().is_some_and(&done) {
+            break;
+        }
+    }
+    last
+}
+
 struct NotAttached {
     problem: WorkProblem,
     /// The server refused it, and the submission read afterwards does not hold it.
@@ -279,43 +321,116 @@ async fn attach<R: WorkRemote>(
     is_new: impl Fn(&Submission) -> bool,
 ) -> std::result::Result<Submission, NotAttached> {
     let sent = remote.add_resource(path, resource).await;
-    match check(remote, path, &is_new).await {
-        Some(submission) if is_new(&submission) => Ok(submission),
-        read => Err(match sent {
-            Err(error) => NotAttached {
-                problem: WorkProblem::of(&error),
-                certain: read.is_some() && !may_have_been_done(&error),
-            },
-            Ok(()) => NotAttached {
-                problem: WorkProblem::NotAttached,
-                certain: false,
-            },
+    match (check(remote, path, &is_new).await, sent) {
+        (Some(submission), _) if is_new(&submission) => Ok(submission),
+        (Some(_), Err(error)) => Err(NotAttached {
+            problem: WorkProblem::of(&error),
+            certain: !may_have_been_done(&error),
+        }),
+        (Some(_), Ok(())) => Err(NotAttached {
+            problem: WorkProblem::NotAttached,
+            certain: false,
+        }),
+        (None, _) => Err(NotAttached {
+            problem: WorkProblem::Unclear,
+            certain: false,
         }),
     }
 }
 
-async fn editable<R: WorkRemote>(
-    remote: &R,
-    path: &SubmissionPath,
-) -> std::result::Result<Submission, WorkProblem> {
-    let submission = read(remote, path).await?;
-    accepts_changes(&submission)?;
+fn may_grow(submission: &Submission) -> std::result::Result<(), WorkProblem> {
+    accepts_changes(submission)?;
     if submission.resources.len() >= MAX_WORK_RESOURCES {
         return Err(WorkProblem::TooManyFiles);
     }
-    Ok(submission)
+    Ok(())
 }
 
-/// Uploads a file into the submission's folder and attaches it. On an error the file is not
-/// part of the submission.
+fn holds_file(submission: &Submission, item_id: &str) -> bool {
+    submission.resources.iter().any(|resource| {
+        resource
+            .file_url
+            .as_deref()
+            .and_then(DriveFolder::from_item_url)
+            .is_some_and(|item| item.item_id == item_id)
+    })
+}
+
+/// Why a file is not part of a submission.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FileNotAdded {
+    pub problem: WorkProblem,
+    /// The file is in the drive, only attaching it did not work out. The next try goes on from
+    /// here: uploading again could attach it twice.
+    pub uploaded: Option<UploadedFile>,
+}
+
+impl From<WorkProblem> for FileNotAdded {
+    fn from(problem: WorkProblem) -> Self {
+        FileNotAdded {
+            problem,
+            uploaded: None,
+        }
+    }
+}
+
+/// Uploads a file into the submission's folder and attaches it. `uploaded` is what an earlier
+/// try left in the drive.
 pub async fn add_work_file<R: WorkRemote>(
     remote: &R,
     path: &SubmissionPath,
     name: &str,
     bytes: &[u8],
+    uploaded: Option<UploadedFile>,
     progress: &(dyn Fn(u8) + Send + Sync),
-) -> std::result::Result<Submission, WorkProblem> {
-    let submission = editable(remote, path).await?;
+) -> std::result::Result<Submission, FileNotAdded> {
+    let ready = read(remote, path).await.and_then(|current| {
+        let held = uploaded
+            .as_ref()
+            .is_some_and(|file| holds_file(&current, &file.item_id));
+        if !held {
+            may_grow(&current)?;
+        }
+        Ok((current, held))
+    });
+    let current = match ready {
+        Ok((current, true)) => return Ok(current),
+        Ok((current, false)) => current,
+        Err(problem) => return Err(FileNotAdded { problem, uploaded }),
+    };
+    let uploaded = match uploaded {
+        Some(uploaded) => uploaded,
+        None => upload_work(remote, path, &current, name, bytes, progress).await?,
+    };
+    let resource = NewResource::File {
+        name: uploaded.name.clone(),
+        file_url: uploaded.item_url(),
+    };
+    let is_new = |submission: &Submission| holds_file(submission, &uploaded.item_id);
+    let failure = match attach(remote, path, &resource, is_new).await {
+        Ok(submission) => return Ok(submission),
+        Err(failure) => failure,
+    };
+    if !failure.certain {
+        return Err(FileNotAdded {
+            problem: failure.problem,
+            uploaded: Some(uploaded),
+        });
+    }
+    if remote.delete_upload(&uploaded).await.is_err() {
+        log::warn!("education: an upload that was not attached stays in the folder");
+    }
+    Err(failure.problem.into())
+}
+
+async fn upload_work<R: WorkRemote>(
+    remote: &R,
+    path: &SubmissionPath,
+    submission: &Submission,
+    name: &str,
+    bytes: &[u8],
+    progress: &(dyn Fn(u8) + Send + Sync),
+) -> std::result::Result<UploadedFile, WorkProblem> {
     let folder_url = match submission.resources_folder_url.clone() {
         Some(url) => url,
         None => remote
@@ -325,41 +440,17 @@ pub async fn add_work_file<R: WorkRemote>(
     };
     let folder = DriveFolder::from_item_url(&folder_url).ok_or(WorkProblem::NoFolder)?;
     let name = numbered(name, &submission.resources);
-    let uploaded = remote
+    remote
         .upload(folder, &name, bytes, progress)
         .await
         .map_err(|error| match WorkProblem::of(&error) {
-            // The assignment was read a moment ago: this is the drive's upload session.
-            WorkProblem::Deleted | WorkProblem::Refused(_) => WorkProblem::UploadFailed,
+            // The assignment was read a moment ago: this is the drive's upload session, or a
+            // name taken since it was looked up.
+            WorkProblem::Deleted | WorkProblem::Changed | WorkProblem::Refused(_) => {
+                WorkProblem::UploadFailed
+            }
             problem => problem,
-        })?;
-    let file_url = uploaded.item_url();
-    let resource = NewResource::File {
-        name,
-        file_url: file_url.clone(),
-    };
-    let known: Vec<String> = submission
-        .resources
-        .iter()
-        .map(|resource| resource.id.clone())
-        .collect();
-    let same_file = |submission: &Submission| {
-        submission.resources.iter().any(|resource| {
-            !known.contains(&resource.id)
-                && resource.file_url.as_deref().is_some_and(|url| {
-                    DriveFolder::from_item_url(url)
-                        .is_some_and(|item| item.item_id == uploaded.item_id)
-                })
         })
-    };
-    let attached = attach(remote, path, &resource, same_file).await;
-    // After a lost answer the upload stays: deleting it could empty a resource the server took.
-    if let Err(NotAttached { certain: true, .. }) = &attached
-        && remote.delete_upload(&uploaded).await.is_err()
-    {
-        log::warn!("education: an upload that was not attached stays in the folder");
-    }
-    attached.map_err(|error| error.problem)
 }
 
 pub async fn add_work_link<R: WorkRemote>(
@@ -368,17 +459,25 @@ pub async fn add_work_link<R: WorkRemote>(
     name: &str,
     url: &str,
 ) -> std::result::Result<Submission, WorkProblem> {
-    let before = editable(remote, path).await?;
+    let before = read(remote, path).await?;
+    may_grow(&before)?;
     let resource = NewResource::Link {
         name: name.to_owned(),
         url: url.to_owned(),
     };
-    let count = before.resources.len();
     attach(remote, path, &resource, |after| {
-        after.resources.len() > count
+        has_new_link(&before, after)
     })
     .await
     .map_err(|error| error.problem)
+}
+
+/// Not by count: an upload or a removal may run at the same time.
+fn has_new_link(before: &Submission, after: &Submission) -> bool {
+    after.resources.iter().any(|resource| {
+        resource.kind == ResourceKind::Link
+            && !before.resources.iter().any(|old| old.id == resource.id)
+    })
 }
 
 pub async fn remove_work<R: WorkRemote>(
@@ -386,27 +485,26 @@ pub async fn remove_work<R: WorkRemote>(
     path: &SubmissionPath,
     resource_id: &str,
 ) -> std::result::Result<Submission, WorkProblem> {
+    let gone = |submission: &Submission| {
+        !submission
+            .resources
+            .iter()
+            .any(|resource| resource.id == resource_id)
+    };
     let sent = remote.remove_resource(path, resource_id).await;
-    let after = read(remote, path).await?;
-    let gone = !after
-        .resources
-        .iter()
-        .any(|resource| resource.id == resource_id);
-    match sent {
-        _ if gone => Ok(after),
-        Err(error) => Err(WorkProblem::of(&error)),
-        Ok(()) => Err(WorkProblem::NotRemoved),
+    match (check(remote, path, gone).await, sent) {
+        (Some(after), _) if gone(&after) => Ok(after),
+        (Some(_), Err(error)) => Err(WorkProblem::of(&error)),
+        (Some(_), Ok(())) => Err(WorkProblem::NotRemoved),
+        (None, _) => Err(WorkProblem::Unclear),
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TurnInResult {
-    /// The server's submission reads as turned in. `missing` names files the student had
-    /// attached that the server does not list as turned in.
-    TurnedIn {
-        submission: Submission,
-        missing: Vec<String>,
-    },
+    /// The server's submission reads as turned in. [`missing_files`] tells whether it holds
+    /// everything.
+    TurnedIn(Submission),
     /// The server's submission reads as not turned in, or nothing was sent.
     NotTurnedIn {
         problem: WorkProblem,
@@ -419,32 +517,13 @@ pub enum TurnInResult {
 #[derive(Debug, Clone, PartialEq)]
 pub enum UndoResult {
     Undone(Submission),
-    StillTurnedIn {
+    /// The server refused it, or nothing was sent.
+    NotUndone {
         problem: WorkProblem,
         submission: Option<Submission>,
     },
+    /// The request went out and may still be carried out.
     Unknown,
-}
-
-fn missing_files(expected: &[EduResource], submission: &Submission) -> Vec<String> {
-    let mut held: Vec<&str> = submission
-        .submitted_resources
-        .iter()
-        .map(|resource| resource.name.as_str())
-        .collect();
-    expected
-        .iter()
-        .filter(
-            |resource| match held.iter().position(|name| *name == resource.name) {
-                Some(index) => {
-                    held.swap_remove(index);
-                    false
-                }
-                None => true,
-            },
-        )
-        .map(|resource| resource.name.clone())
-        .collect()
 }
 
 fn same_resources(shown: &[EduResource], held: &[EduResource]) -> bool {
@@ -452,25 +531,6 @@ fn same_resources(shown: &[EduResource], held: &[EduResource]) -> bool {
         && shown
             .iter()
             .all(|resource| held.iter().any(|other| other.id == resource.id))
-}
-
-/// Reads the submission until `done` holds. `None` when it could not be read at all.
-async fn check<R: WorkRemote>(
-    remote: &R,
-    path: &SubmissionPath,
-    done: impl Fn(&Submission) -> bool,
-) -> Option<Submission> {
-    let mut last = None;
-    for pause in CHECK_PAUSES {
-        tokio::time::sleep(pause).await;
-        if let Ok(submission) = remote.submission(path).await {
-            if done(&submission) {
-                return Some(submission);
-            }
-            last = Some(submission);
-        }
-    }
-    last
 }
 
 /// Turns the work in once. `shown` are the files on the student's screen: when the server
@@ -494,11 +554,7 @@ pub async fn turn_in<R: WorkRemote>(
     };
     if before.status == SubmissionStatus::Submitted {
         // Turned in from another device, or by an earlier try whose answer got lost.
-        let missing = missing_files(shown, &before);
-        return TurnInResult::TurnedIn {
-            submission: before,
-            missing,
-        };
+        return TurnInResult::TurnedIn(before);
     }
     if assignment.status != AssignmentStatus::Assigned {
         return refused(WorkProblem::Closed, Some(before));
@@ -517,13 +573,7 @@ pub async fn turn_in<R: WorkRemote>(
     }
     let is_in = |submission: &Submission| submission.status == SubmissionStatus::Submitted;
     match check(remote, path, is_in).await {
-        Some(submission) if is_in(&submission) => {
-            let missing = missing_files(shown, &submission);
-            TurnInResult::TurnedIn {
-                submission,
-                missing,
-            }
-        }
+        Some(submission) if is_in(&submission) => TurnInResult::TurnedIn(submission),
         Some(submission) => refused(
             sent.err()
                 .map_or(WorkProblem::NotConfirmed, |error| WorkProblem::of(&error)),
@@ -534,35 +584,30 @@ pub async fn turn_in<R: WorkRemote>(
 }
 
 pub async fn undo_turn_in<R: WorkRemote>(remote: &R, path: &SubmissionPath) -> UndoResult {
+    let refused = |problem, submission| UndoResult::NotUndone {
+        problem,
+        submission,
+    };
     let before = match read(remote, path).await {
         Ok(submission) => submission,
-        Err(problem) => {
-            return UndoResult::StillTurnedIn {
-                problem,
-                submission: None,
-            };
-        }
+        Err(problem) => return refused(problem, None),
     };
     let is_open = |submission: &Submission| submission.status == SubmissionStatus::Working;
     if is_open(&before) {
         return UndoResult::Undone(before);
     }
     if before.status != SubmissionStatus::Submitted {
-        return UndoResult::StillTurnedIn {
-            problem: WorkProblem::Changed,
-            submission: Some(before),
-        };
+        return refused(WorkProblem::Changed, Some(before));
     }
     let sent = remote.unsubmit(path).await;
-    match check(remote, path, is_open).await {
-        Some(submission) if is_open(&submission) => UndoResult::Undone(submission),
-        Some(submission) => UndoResult::StillTurnedIn {
-            problem: sent
-                .err()
-                .map_or(WorkProblem::NotConfirmed, |error| WorkProblem::of(&error)),
-            submission: Some(submission),
-        },
-        None => UndoResult::Unknown,
+    match (check(remote, path, is_open).await, sent) {
+        (Some(submission), _) if is_open(&submission) => UndoResult::Undone(submission),
+        (Some(submission), Err(error)) if !may_have_been_done(&error) => {
+            refused(WorkProblem::of(&error), Some(submission))
+        }
+        // Taken, or perhaps taken, and not visible yet. "Still turned in" would be a guess the
+        // student could rely on.
+        _ => UndoResult::Unknown,
     }
 }
 

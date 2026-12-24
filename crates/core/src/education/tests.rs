@@ -46,6 +46,7 @@ fn assignment() -> Assignment {
         students_can_add: true,
         max_points: None,
         web_url: None,
+        categories: Vec::new(),
         resources: Vec::new(),
     }
 }
@@ -53,6 +54,7 @@ fn assignment() -> Assignment {
 fn submission(status: SubmissionStatus, resources: Vec<EduResource>) -> Submission {
     Submission {
         id: "sub-1".into(),
+        owner_id: None,
         status,
         group: false,
         submitted_at: None,
@@ -159,13 +161,9 @@ impl WorkRemote for Server {
             .map_err(|status| api(status, json!({})))
     }
 
-    async fn own_submissions(
-        &self,
-        _: &str,
-        ids: &[String],
-    ) -> Result<Vec<Result<Option<Submission>>>> {
+    async fn submissions(&self, _: &str, ids: &[String]) -> Result<Vec<Result<Vec<Submission>>>> {
         let own = self.submission.lock().unwrap().clone();
-        let mut read = vec![Ok(Some(own))];
+        let mut read = vec![Ok(vec![own])];
         read.resize_with(ids.len(), || Err(api(500, json!({}))));
         Ok(read)
     }
@@ -219,6 +217,7 @@ impl WorkRemote for Server {
             }
             NewResource::Link { name, url } => {
                 added.name = name.clone();
+                added.kind = ResourceKind::Link;
                 added.file_url = None;
                 added.link = Some(url.clone());
             }
@@ -268,7 +267,7 @@ fn problem(result: TurnInResult) -> WorkProblem {
 }
 
 fn is_turned_in(result: &TurnInResult) -> bool {
-    matches!(result, TurnInResult::TurnedIn { missing, .. } if missing.is_empty())
+    matches!(result, TurnInResult::TurnedIn(submission) if missing_files(submission).is_empty())
 }
 
 #[tokio::test]
@@ -370,7 +369,7 @@ async fn a_file_the_server_lost_is_named() {
     server.forgets = Some("Notes.docx");
     let shown = server.submission.lock().unwrap().resources.clone();
     match turn_in(&server, &path(), &shown).await {
-        TurnInResult::TurnedIn { missing, .. } => assert_eq!(missing, ["Notes.docx"]),
+        TurnInResult::TurnedIn(held) => assert_eq!(missing_files(&held), ["Notes.docx"]),
         other => panic!("{other:?}"),
     }
 }
@@ -414,13 +413,19 @@ async fn undo_follows_the_server_too() {
             UndoResult::Undone(_)
         ));
     }
+    // Still turned in as far as the server shows, but the request may be on its way.
+    for write in [Write::Lost, Write::Ignored] {
+        let mut server = submitted();
+        server.write = write;
+        assert_eq!(undo_turn_in(&server, &path()).await, UndoResult::Unknown);
+    }
     let mut server = submitted();
-    server.write = Write::Lost;
+    server.write = Write::Refused(403);
     assert!(matches!(
         undo_turn_in(&server, &path()).await,
-        UndoResult::StillTurnedIn {
-            problem: WorkProblem::Offline,
-            ..
+        UndoResult::NotUndone {
+            problem: WorkProblem::NoAccess,
+            submission: Some(_),
         }
     ));
     let server = submitted();
@@ -429,7 +434,7 @@ async fn undo_follows_the_server_too() {
     let server = Server::new(submission(SubmissionStatus::Returned, shown()));
     assert!(matches!(
         undo_turn_in(&server, &path()).await,
-        UndoResult::StillTurnedIn {
+        UndoResult::NotUndone {
             problem: WorkProblem::Changed,
             ..
         }
@@ -438,11 +443,45 @@ async fn undo_follows_the_server_too() {
 }
 
 #[tokio::test]
+async fn an_early_read_does_not_stand_for_a_lost_later_one() {
+    let mut server = Server::new(submission(SubmissionStatus::Submitted, shown()));
+    server.write = Write::Ignored;
+    *server.reads_after_write.lock().unwrap() = [200, 0, 0, 0].into();
+    assert_eq!(undo_turn_in(&server, &path()).await, UndoResult::Unknown);
+    let mut server = working();
+    server.write = Write::Ignored;
+    *server.reads_after_write.lock().unwrap() = [200, 0, 0, 0].into();
+    let result = turn_in(&server, &path(), &shown()).await;
+    assert_eq!(result, TurnInResult::Unknown);
+}
+
+#[test]
+fn somebody_elses_submission_is_never_the_own_one() {
+    let of = |id: &str, owner: Option<&str>| {
+        let mut one = submission(SubmissionStatus::Submitted, Vec::new());
+        one.id = id.into();
+        one.owner_id = owner.map(str::to_owned);
+        one
+    };
+    let own = |list: Vec<Submission>| own_submission(list, "ME").map(|one| one.id);
+    let class = vec![
+        of("a", Some("ana")),
+        of("b", Some("me")),
+        of("c", Some("cem")),
+    ];
+    assert_eq!(own(class).as_deref(), Some("b"));
+    assert_eq!(own(vec![of("a", Some("ana"))]), None);
+    assert_eq!(own(vec![of("group", None)]).as_deref(), Some("group"));
+    assert_eq!(own(vec![of("x", None), of("y", None)]), None);
+    assert_eq!(own(Vec::new()), None);
+}
+
+#[tokio::test]
 async fn upload_attach_and_turn_in_run_in_order() {
     let server = Server::new(submission(SubmissionStatus::Working, Vec::new()));
     let seen = Mutex::new(Vec::new());
     let progress = |percent| seen.lock().unwrap().push(percent);
-    let after = add_work_file(&server, &path(), "Essay.docx", b"text", &progress)
+    let after = add_work_file(&server, &path(), "Essay.docx", b"text", None, &progress)
         .await
         .unwrap();
     assert_eq!(after.resources.len(), 1);
@@ -456,7 +495,7 @@ async fn upload_attach_and_turn_in_run_in_order() {
 #[tokio::test]
 async fn a_second_file_with_the_same_name_gets_a_number() {
     let server = working();
-    let after = add_work_file(&server, &path(), "essay.docx", b"text", &|_| {})
+    let after = add_work_file(&server, &path(), "essay.docx", b"text", None, &|_| {})
         .await
         .unwrap();
     assert_eq!(after.resources[1].name, "essay 1.docx");
@@ -470,14 +509,15 @@ async fn a_failed_upload_attaches_nothing() {
         (0, WorkProblem::Offline),
         (404, WorkProblem::UploadFailed),
         (416, WorkProblem::UploadFailed),
+        (409, WorkProblem::UploadFailed),
         (423, WorkProblem::Locked),
         (507, WorkProblem::StorageFull),
         (403, WorkProblem::NoAccess),
     ] {
         let mut server = working();
         server.upload = Some(status);
-        let result = add_work_file(&server, &path(), "New.docx", b"text", &|_| {}).await;
-        assert_eq!(result, Err(expected), "{status}");
+        let result = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
+        assert_eq!(result, Err(expected.into()), "{status}");
         assert!(!server.calls().contains(&"attach"));
     }
 }
@@ -486,38 +526,65 @@ async fn a_failed_upload_attaches_nothing() {
 async fn an_attach_with_a_lost_answer_is_looked_up_and_its_file_is_kept() {
     let mut server = working();
     server.write = Write::DoneThenLost;
-    let result = add_work_file(&server, &path(), "New.docx", b"text", &|_| {}).await;
+    let result = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
     assert_eq!(result.unwrap().resources.len(), 2);
 
     let mut server = working();
     server.write = Write::Lost;
-    let result = add_work_file(&server, &path(), "New.docx", b"text", &|_| {}).await;
-    assert_eq!(result, Err(WorkProblem::Offline));
+    let result = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
+    let failure = result.unwrap_err();
+    assert_eq!(failure.problem, WorkProblem::Offline);
+    assert!(failure.uploaded.is_some());
     assert!(!server.calls().contains(&"delete upload"));
 
     // Refused, but the submission cannot be read: nothing proves the file is unused.
     let mut server = working();
     server.write = Write::Refused(403);
     *server.reads_after_write.lock().unwrap() = [403, 403, 403, 403].into();
-    let result = add_work_file(&server, &path(), "New.docx", b"text", &|_| {}).await;
-    assert_eq!(result, Err(WorkProblem::NoAccess));
+    let result = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
+    let failure = result.unwrap_err();
+    assert_eq!(failure.problem, WorkProblem::Unclear);
+    assert!(failure.uploaded.is_some());
     assert!(!server.calls().contains(&"delete upload"));
+}
+
+#[tokio::test]
+async fn a_retry_never_attaches_the_same_file_twice() {
+    // The first attach worked, but every answer after it was lost.
+    let mut server = working();
+    server.write = Write::DoneThenLost;
+    *server.reads_after_write.lock().unwrap() = [0, 0, 0, 0].into();
+    let first = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
+    let uploaded = first.unwrap_err().uploaded;
+    let again = add_work_file(&server, &path(), "New.docx", b"text", uploaded, &|_| {}).await;
+    assert_eq!(again.unwrap().resources.len(), 2);
+    assert_eq!(server.calls(), ["folder", "upload", "attach"]);
+
+    // The first attach never arrived: the retry attaches what is already uploaded.
+    let mut server = working();
+    server.write = Write::Lost;
+    let first = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
+    let uploaded = first.unwrap_err().uploaded;
+    server.write = Write::Works;
+    let again = add_work_file(&server, &path(), "New.docx", b"text", uploaded, &|_| {}).await;
+    assert_eq!(again.unwrap().resources.len(), 2);
+    assert_eq!(server.calls(), ["folder", "upload", "attach", "attach"]);
 }
 
 #[tokio::test]
 async fn a_refused_attach_removes_the_upload() {
     let mut server = working();
     server.write = Write::Refused(400);
-    let result = add_work_file(&server, &path(), "New.docx", b"text", &|_| {}).await;
-    assert_eq!(result, Err(WorkProblem::Refused(Some(400))));
+    let result = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
+    assert_eq!(result, Err(WorkProblem::Refused(Some(400)).into()));
     assert!(server.calls().contains(&"delete upload"));
 }
 
 #[tokio::test]
 async fn turned_in_or_full_work_takes_no_files() {
     let server = Server::new(submission(SubmissionStatus::Submitted, shown()));
-    let result = add_work_file(&server, &path(), "New.docx", b"text", &|_| {}).await;
-    assert_eq!(result, Err(WorkProblem::AlreadyTurnedIn));
+    let result = add_work_file(&server, &path(), "New.docx", b"text", None, &|_| {}).await;
+    assert_eq!(result, Err(WorkProblem::AlreadyTurnedIn.into()));
     let full = (0..MAX_WORK_RESOURCES).map(|number| resource(&number.to_string(), "x"));
     let server = Server::new(submission(SubmissionStatus::Working, full.collect()));
     let result = add_work_link(&server, &path(), "Link", "https://example.org").await;
@@ -538,11 +605,28 @@ async fn links_are_added_and_work_is_removed() {
     server.write = Write::Ignored;
     let result = remove_work(&server, &path(), "r1").await;
     assert_eq!(result, Err(WorkProblem::NotRemoved));
+    let server = working();
+    *server.reads_after_write.lock().unwrap() = [0, 0, 0, 0].into();
+    let result = remove_work(&server, &path(), "r1").await;
+    assert_eq!(result, Err(WorkProblem::Unclear));
+}
+
+#[test]
+fn a_file_that_arrives_meanwhile_is_not_taken_for_the_link() {
+    let before = submission(SubmissionStatus::Working, shown());
+    let mut after = before.clone();
+    after.resources.push(resource("r2", "Upload.docx"));
+    assert!(!has_new_link(&before, &after));
+    // One file removed and the link added: as many as before.
+    let mut link = resource("r3", "Link");
+    link.kind = ResourceKind::Link;
+    after.resources = vec![link];
+    assert!(has_new_link(&before, &after));
 }
 
 #[tokio::test]
 async fn one_broken_class_or_submission_leaves_the_rest() {
-    let work = load_class_work(&working(), at(1)).await.unwrap();
+    let work = load_class_work(&working(), "me", at(1)).await.unwrap();
     assert_eq!(work.classes.len(), 2);
     assert_eq!(work.items.len(), 2, "inactive assignments are not listed");
     assert!(work.items[0].submission.is_some());
@@ -684,6 +768,15 @@ fn every_state_has_its_label_and_actions() {
 }
 
 #[test]
+fn work_turned_in_after_the_due_date_says_late() {
+    for (day, label) in [(9, WorkLabel::TurnedIn), (12, WorkLabel::TurnedInLate)] {
+        let mut item = item(SubmissionStatus::Submitted, |_| {});
+        item.submission.as_mut().unwrap().submitted_at = Some(at(day));
+        assert_eq!(work_state(&item, at(15)).label, label);
+    }
+}
+
+#[test]
 fn work_without_a_due_date_stays_open_and_unread_work_offers_nothing() {
     let undated = item(SubmissionStatus::Working, |work| work.due_at = None);
     assert_eq!(work_state(&undated, at(28)).label, WorkLabel::Open);
@@ -724,7 +817,7 @@ fn tabs_are_sorted_like_teams() {
     };
     assert_eq!(order(WorkTab::Upcoming), ["soon", "late", "none"]);
     assert_eq!(order(WorkTab::PastDue), ["late", "soon", "none"]);
-    assert_eq!(order(WorkTab::Completed), ["late", "none", "soon"]);
+    assert_eq!(order(WorkTab::Completed), ["late", "soon", "none"]);
 }
 
 #[test]

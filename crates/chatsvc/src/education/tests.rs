@@ -64,6 +64,34 @@ async fn paging_keeps_the_host_and_ends() {
 }
 
 #[tokio::test]
+async fn a_service_that_refuses_the_parts_still_lists() {
+    let client = Canned::new(vec![
+        (400, json!({})),
+        (200, json!({"value": [{"id": "a"}]})),
+    ]);
+    assert_eq!(client.assignments("class-1").await.unwrap().len(), 1);
+    let client = Canned::new(vec![(403, json!({}))]);
+    assert!(client.assignments("class-1").await.is_err());
+}
+
+#[test]
+fn a_submission_names_its_student_and_an_assignment_its_tags() {
+    let read = parse_submission(&json!({"id": "s", "recipient": {
+        "@odata.type": "#microsoft.education.assignments.api.educationSubmissionIndividualRecipient",
+        "userId": "user-1"}}))
+    .unwrap();
+    assert_eq!(read.owner_id.as_deref(), Some("user-1"));
+    assert!(!read.group);
+    let group = parse_submission(&json!({"id": "s", "recipient": {
+        "@odata.type": "#microsoft.education.assignments.api.educationSubmissionGroupRecipient"}}))
+    .unwrap();
+    assert!(group.group && group.owner_id.is_none());
+    let tagged = json!({"id": "a", "categories": [{"displayName": "Biology"}]});
+    let tagged = parse_assignment("class-1", &tagged).unwrap();
+    assert_eq!(tagged.categories, ["Biology"]);
+}
+
+#[tokio::test]
 async fn a_list_without_items_is_an_error_not_an_empty_list() {
     let client = Canned::new(vec![(200, json!({}))]);
     assert!(client.classes().await.is_err());
@@ -137,13 +165,13 @@ async fn one_unreadable_submission_does_not_hide_the_others() {
         (200, json!({"value": []})),
     ]);
     let ids = ["a".to_owned(), "b".to_owned(), "c".to_owned()];
-    let read = client.own_submissions("class-1", &ids).await.unwrap();
+    let read = client.submissions("class-1", &ids).await.unwrap();
     assert_eq!(
-        read[0].as_ref().unwrap().as_ref().unwrap().status,
+        read[0].as_ref().unwrap()[0].status,
         SubmissionStatus::Submitted
     );
     assert!(read[1].is_err());
-    assert!(read[2].as_ref().unwrap().is_none());
+    assert!(read[2].as_ref().unwrap().is_empty());
 }
 
 #[tokio::test]

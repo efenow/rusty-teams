@@ -273,6 +273,11 @@ impl SoftwareAudio {
             microphone_muted: microphone_muted.clone(),
             running: running.clone(),
         };
+        for source in [&feeder.microphone, &feeder.computer] {
+            if let FrameSource::Captured(queue) = source {
+                queue.drop_backlog();
+            }
+        }
         let thread = std::thread::Builder::new()
             .name("share-audio".into())
             .spawn(move || feeder.run())
@@ -303,6 +308,8 @@ impl Drop for SoftwareAudio {
         // workers. Joining the feeder on a Tokio worker used to hang when capture_frame waited on a
         // drained queue; aborting the far-end mid-OnData raced with remove_sink.
         self.running.store(false, Ordering::SeqCst);
+        // Until another track replaces it, WebRTC may still send its own recording through this one.
+        self.track.set_enabled(false);
         drop(self.far_end_task.take());
         drop(self.feeder.take());
     }

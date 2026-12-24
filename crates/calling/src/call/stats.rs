@@ -1,4 +1,6 @@
+use super::followed_streams::InboundVideo;
 use super::*;
+use crate::diagnostics::AudioCounters;
 
 #[derive(Debug, Default)]
 pub(super) struct StatsSnapshot {
@@ -18,6 +20,7 @@ pub(super) struct StatsSnapshot {
     pub(super) local_energy: Vec<(String, SourceEnergy)>,
     pub(super) echo_return_loss_enhancement: f64,
     pub(super) video: VideoReport,
+    pub(super) inbound_video: Vec<InboundVideo>,
     pub(super) camera_target_bitrate: u64,
     pub(super) share_inbound_packets: u64,
     pub(super) share_outbound_packets: u64,
@@ -33,6 +36,73 @@ pub(super) struct StatsSnapshot {
     pub(super) inbound_audio_streams: Vec<u64>,
     /// All packets the transport received (RTP, RTCP, DTLS), before any stream demux.
     pub(super) transport_packets_received: u64,
+    /// Each inbound video line that decoded a frame, cameras and shared screen.
+    pub(super) video_decodes: Vec<VideoDecode>,
+    pub(super) audio: AudioCounters,
+    pub(super) collected: bool,
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub(super) struct VideoDecode {
+    pub(super) mid: String,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) frames_decoded: u32,
+    /// Seconds, summed over every decoded frame.
+    pub(super) total_decode_time: f64,
+    pub(super) decoder: String,
+}
+
+/// Per inbound video line over the last interval: the size the mixer sends, the frames decoded
+/// and the decode time per frame, next to the widest picture the UI gets from that line.
+#[derive(Debug, Default)]
+pub(super) struct VideoReceiveLog {
+    last: std::collections::HashMap<String, (u32, f64)>,
+}
+
+impl VideoReceiveLog {
+    pub(super) fn line(
+        &mut self,
+        streams: &[VideoDecode],
+        seconds: f64,
+        display_width: impl Fn(&str) -> Option<u32>,
+    ) -> Option<String> {
+        // A failed stats read has no lines at all: keep the numbers for the next one.
+        if streams.is_empty() {
+            return None;
+        }
+        let before = std::mem::take(&mut self.last);
+        let mut parts = Vec::new();
+        for stream in streams {
+            self.last.insert(
+                stream.mid.clone(),
+                (stream.frames_decoded, stream.total_decode_time),
+            );
+            let (frames_before, time_before) = before
+                .get(&stream.mid)
+                .copied()
+                .filter(|(frames, _)| *frames <= stream.frames_decoded)
+                .unwrap_or_default();
+            let frames = stream.frames_decoded - frames_before;
+            if frames == 0 {
+                continue;
+            }
+            let decode_ms = (stream.total_decode_time - time_before).max(0.) * 1000.;
+            parts.push(format!(
+                "mid {} {}x{} ui<={} decoded={} ({:.1} fps) decode={:.1} ms/frame {:.0} ms total {}",
+                stream.mid,
+                stream.width,
+                stream.height,
+                display_width(&stream.mid).map_or_else(|| "-".to_owned(), |w| w.to_string()),
+                frames,
+                f64::from(frames) / seconds.max(1.),
+                decode_ms / f64::from(frames),
+                decode_ms,
+                stream.decoder,
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
 }
 
 impl StatsSnapshot {
@@ -158,7 +228,10 @@ pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) 
     let Ok(stats) = peer.get_stats().await else {
         return StatsSnapshot::default();
     };
-    let mut snapshot = StatsSnapshot::default();
+    let mut snapshot = StatsSnapshot {
+        collected: true,
+        ..StatsSnapshot::default()
+    };
     (snapshot.health, snapshot.transport) = health_from_stats(&stats);
     let mut selected_pair_id = None;
     for entry in &stats {
@@ -169,6 +242,18 @@ pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) 
                     .inbound_audio_streams
                     .push(inbound.received.packets_received);
                 snapshot.inbound_bytes += inbound.inbound.bytes_received;
+                let audio = &mut snapshot.audio;
+                audio.in_bytes += inbound.inbound.bytes_received;
+                audio.in_lost += inbound.received.packets_lost.max(0) as u64;
+                audio.in_samples += inbound.inbound.total_samples_received;
+                audio.in_concealed_samples += inbound
+                    .inbound
+                    .concealed_samples
+                    .saturating_sub(inbound.inbound.silent_concealed_samples);
+                audio.in_fec_packets += inbound.inbound.fec_packets_received;
+                if audio.in_codec.is_empty() {
+                    audio.in_codec = codec_text(&stats, &inbound.stream.codec_id);
+                }
                 snapshot.audio_level = snapshot.audio_level.max(inbound.inbound.audio_level);
                 snapshot.inbound_energy.push((
                     inbound.rtc.id.clone(),
@@ -196,9 +281,19 @@ pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) 
             RtcStats::OutboundRtp(outbound) if outbound.stream.kind == "audio" => {
                 snapshot.outbound_packets += outbound.sent.packets_sent;
                 snapshot.outbound_bytes += outbound.sent.bytes_sent;
+                snapshot.audio.out_bytes += outbound.sent.bytes_sent;
+                if snapshot.audio.out_codec.is_empty() {
+                    snapshot.audio.out_codec = codec_text(&stats, &outbound.stream.codec_id);
+                }
             }
             RtcStats::InboundRtp(inbound) if inbound.stream.kind == "video" => {
                 snapshot.video.inbound_packets += inbound.received.packets_received;
+                snapshot.inbound_video.push(InboundVideo {
+                    mid: inbound.inbound.mid.clone(),
+                    ssrc: inbound.stream.ssrc,
+                    last_packet_ms: inbound.inbound.last_packet_received_timestamp,
+                    frames_decoded: inbound.inbound.frames_decoded,
+                });
                 if share_mids.contains(&inbound.inbound.mid) {
                     snapshot.share_inbound_packets += inbound.received.packets_received;
                     snapshot.share_receive = Some(ShareReceive {
@@ -212,6 +307,16 @@ pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) 
                         freeze_count: inbound.inbound.freeze_count,
                         qp_sum: inbound.inbound.qp_sum,
                         bytes_received: inbound.inbound.bytes_received,
+                    });
+                }
+                if inbound.inbound.frames_decoded > 0 {
+                    snapshot.video_decodes.push(VideoDecode {
+                        mid: inbound.inbound.mid.clone(),
+                        width: inbound.inbound.frame_width,
+                        height: inbound.inbound.frame_height,
+                        frames_decoded: inbound.inbound.frames_decoded,
+                        total_decode_time: inbound.inbound.total_decode_time,
+                        decoder: inbound.inbound.decoder_implementation.clone(),
                     });
                 }
                 snapshot.video.inbound_frames_decoded += u64::from(inbound.inbound.frames_decoded);
@@ -317,9 +422,28 @@ pub(super) async fn collect_stats(peer: &PeerConnection, share_mids: &[String]) 
     snapshot
 }
 
+fn codec_text(stats: &[RtcStats], codec_id: &str) -> String {
+    stats
+        .iter()
+        .find_map(|entry| match entry {
+            RtcStats::Codec(codec) if !codec_id.is_empty() && codec.rtc.id == codec_id => Some(
+                format!(
+                    "{} {} {}",
+                    codec.codec.mime_type, codec.codec.payload_type, codec.codec.sdp_fmtp_line
+                )
+                .trim_end()
+                .to_owned(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{IntervalLevel, SourceEnergy, StatsSnapshot, StreamLevels};
+    use super::{
+        IntervalLevel, SourceEnergy, StatsSnapshot, StreamLevels, VideoDecode, VideoReceiveLog,
+    };
 
     fn reading(energy: f64, duration: f64) -> Option<SourceEnergy> {
         Some(SourceEnergy { energy, duration })
@@ -437,6 +561,62 @@ mod tests {
             0.0,
         );
         assert!((rms - 0.3).abs() < 1e-9, "{rms}");
+    }
+
+    fn inbound(mid: &str, width: u32, frames: u32, decode_seconds: f64) -> VideoDecode {
+        VideoDecode {
+            mid: mid.into(),
+            width,
+            height: width * 9 / 16,
+            frames_decoded: frames,
+            total_decode_time: decode_seconds,
+            decoder: "FFmpeg".into(),
+        }
+    }
+
+    #[test]
+    fn the_video_receive_line_shows_each_stream_over_the_interval() {
+        let mut log = VideoReceiveLog::default();
+        let width = |mid: &str| (mid == "2").then_some(640);
+        let first = log
+            .line(&[inbound("2", 640, 300, 1.5)], 30., width)
+            .expect("a first line");
+        assert!(
+            first.contains("mid 2 640x360 ui<=640 decoded=300 (10.0 fps)"),
+            "{first}"
+        );
+        assert!(first.contains("decode=5.0 ms/frame"), "{first}");
+        let second = log
+            .line(
+                &[inbound("2", 640, 1200, 3.3), inbound("3", 1280, 60, 0.6)],
+                30.,
+                width,
+            )
+            .expect("a second line");
+        assert!(
+            second.contains(
+                "mid 2 640x360 ui<=640 decoded=900 (30.0 fps) decode=2.0 ms/frame 1800 ms total"
+            ),
+            "{second}"
+        );
+        assert!(
+            second.contains("mid 3 1280x720 ui<=- decoded=60"),
+            "{second}"
+        );
+    }
+
+    #[test]
+    fn a_stalled_or_restarted_stream_is_left_out_or_counted_afresh() {
+        let mut log = VideoReceiveLog::default();
+        let none = |_: &str| None;
+        log.line(&[inbound("2", 640, 300, 1.)], 30., none);
+        assert_eq!(log.line(&[inbound("2", 640, 300, 1.)], 30., none), None);
+        assert_eq!(log.line(&[], 30., none), None, "a failed read");
+        assert_eq!(log.line(&[inbound("2", 640, 300, 1.)], 30., none), None);
+        let restarted = log
+            .line(&[inbound("2", 640, 30, 0.1)], 30., none)
+            .expect("a restarted stream");
+        assert!(restarted.contains("decoded=30 "), "{restarted}");
     }
 
     #[test]

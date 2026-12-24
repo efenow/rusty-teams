@@ -123,7 +123,7 @@ async fn report_scopes(session: &Session, scope: &Scope) -> bool {
 }
 
 /// The `scp` claim of a JWT access token, split into scope names.
-pub fn scopes_of(token: &str) -> Vec<String> {
+fn scopes_of(token: &str) -> Vec<String> {
     let payload = token.split('.').nth(1).unwrap_or_default();
     let claims: Value = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload.trim_end_matches('='))
@@ -144,7 +144,7 @@ pub fn scopes_of(token: &str) -> Vec<String> {
 
 /// Only the machine-readable part of an error: AADSTS codes, OAuth error names, or "error".
 /// Sign-in errors can name the tenant, so their text is never printed.
-pub fn error_code(text: &str) -> String {
+fn error_code(text: &str) -> String {
     let codes: Vec<&str> = text
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
         .filter(|word| {
@@ -270,7 +270,12 @@ impl<'a> Probe<'a> {
         let mut items = first.items();
         let mut next = next_link(&first.body);
         let mut pages = 1;
-        while let Some(link) = next.filter(|_| pages < MAX_PAGES) {
+        // Only the query of a next link is used, so the token stays with the asked host.
+        let page_of = |link: String| {
+            let query = link.split_once('?')?.1;
+            Some(format!("{}?{query}", url.split('?').next()?))
+        };
+        while let Some(link) = next.filter(|_| pages < MAX_PAGES).and_then(page_of) {
             let page = self.get(&link, headers).await;
             items.extend(page.items());
             next = next_link(&page.body);
@@ -586,6 +591,7 @@ impl<'a> Probe<'a> {
         if let Some(folder) = submissions
             .iter()
             .find_map(|submission| submission.get("resourcesFolderUrl")?.as_str())
+            .filter(|url| url.starts_with("https://graph.microsoft.com/"))
         {
             let item = self.get(&format!("{folder}?$select=id"), &[]).await;
             let children = self

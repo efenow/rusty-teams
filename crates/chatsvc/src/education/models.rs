@@ -72,12 +72,17 @@ pub struct Assignment {
     pub students_can_add: bool,
     pub max_points: Option<f64>,
     pub web_url: Option<String>,
+    /// The teacher's tags, e.g. the subject.
+    #[serde(default)]
+    pub categories: Vec<String>,
     pub resources: Vec<EduResource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Submission {
     pub id: String,
+    /// The one student it belongs to. `None` for a group, or when the service does not say.
+    pub owner_id: Option<String>,
     pub status: SubmissionStatus,
     pub group: bool,
     pub submitted_at: Option<DateTime<Utc>>,
@@ -182,6 +187,9 @@ pub fn parse_assignment(class_id: &str, value: &Value) -> Option<Assignment> {
         students_can_add: flag("allowStudentsToAddResourcesToSubmission", false),
         max_points: value.pointer("/grading/maxPoints").and_then(Value::as_f64),
         web_url: text(value, "webUrl"),
+        categories: list(value, "categories")
+            .filter_map(|category| text(&category, "displayName"))
+            .collect(),
         resources: list(value, "resources")
             .filter_map(|item| parse_resource(&item))
             .collect(),
@@ -201,6 +209,9 @@ pub fn parse_submission(value: &Value) -> Option<Submission> {
     let outcome = |name: &str| outcomes.iter().find(|item| type_name(item) == name);
     Some(Submission {
         id: text(value, "id")?,
+        owner_id: value
+            .get("recipient")
+            .and_then(|recipient| text(recipient, "userId")),
         status,
         group: value
             .get("recipient")
