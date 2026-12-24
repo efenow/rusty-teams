@@ -89,6 +89,9 @@ pub enum AppEvent {
     Pins(String),
     Saved,
     CallHistory,
+    Education,
+    /// Bring the Assignments page to the front.
+    ShowAssignments,
     Translation,
     Forward,
     ForwardSelection,
@@ -227,6 +230,7 @@ pub struct AppState {
     pub google_connect_generation: u64,
     pub calendar_nudge: Option<tokio::sync::mpsc::UnboundedSender<()>>,
     pub calls_list: crate::call::CallsList,
+    pub education: crate::education::EducationState,
     pub speed_dial: Vec<crate::call::SpeedDialEntry>,
     pub pins: HashMap<String, Vec<PinnedMessage>>,
     pub post_follows: crate::post_follow::PostFollows,
@@ -409,7 +413,9 @@ impl AppState {
         let channel_post_order = crate::chat_settings_actions::stored_channel_post_order(&store);
         let calendar_prefs = crate::call::calendar_prefs::load_calendar_prefs(&store);
         let regional_prefs = crate::regional_format::load_regional_prefs(&store);
+        let education = crate::education::EducationState::load(&store, mode.demo);
         let mut state = AppState {
+            education,
             account: Account::default(),
             browser: None,
             #[cfg(windows)]
@@ -1946,6 +1952,7 @@ impl AppState {
                 self.refresh_messaging_policy(cx);
                 self.refresh_sound_settings(cx);
                 self.refresh_chat_settings(cx);
+                self.detect_education(cx);
                 let waiting = self.directory.waiting_presence_ids();
                 self.request_presence(waiting, cx);
                 self.watch_followed_presence(cx);

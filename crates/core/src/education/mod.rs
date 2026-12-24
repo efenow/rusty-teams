@@ -8,8 +8,9 @@ mod rules;
 
 use std::time::Duration;
 
-use chatsvc::education::{
-    Assignment, AssignmentStatus, EduClass, EduResource, Education, NewResource, Submission,
+use chatsvc::education::Education;
+pub use chatsvc::education::{
+    Assignment, AssignmentStatus, EduClass, EduResource, NewResource, ResourceKind, Submission,
     SubmissionPath, SubmissionStatus,
 };
 use chrono::{DateTime, Utc};

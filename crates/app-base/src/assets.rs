@@ -220,7 +220,7 @@ const SYMBOLS: [(&str, &[u8]); 209] = symbols![
     "zoom_out",
 ];
 
-const LUCIDE_AS_MATERIAL: [(&str, &str); 159] = [
+const LUCIDE_AS_MATERIAL: [(&str, &str); 160] = [
     ("icons/alarm-clock.svg", "symbols/alarm.svg"),
     ("icons/app-window.svg", "symbols/web_asset.svg"),
     ("icons/arrow-down.svg", "symbols/arrow_downward.svg"),
@@ -265,6 +265,10 @@ const LUCIDE_AS_MATERIAL: [(&str, &str); 159] = [
     ("icons/circle-question-mark.svg", "symbols/help.svg"),
     ("icons/circle-user.svg", "symbols/account_circle.svg"),
     ("icons/circle-x.svg", "symbols/cancel.svg"),
+    (
+        "icons/clipboard-check.svg",
+        "symbols/assignment_turned_in.svg",
+    ),
     ("icons/clipboard.svg", "symbols/content_paste.svg"),
     (
         "icons/clipboard-check.svg",

@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use super::actions::{NewChat, OpenSwitcher, ReplyToHovered, ToggleCallMute};
 use super::activity_panel::{ActivityPanel, ActivityPanelEvent};
+use super::assignments::AssignmentsPage;
 use super::calendar_event_dialog::{EventPeek, EventPeekEvent};
 use super::calendar_view::CalendarView;
 use super::call_pop_out::zoom_listener;
@@ -239,6 +240,7 @@ pub struct AppShell {
     quick_pane: Entity<QuickViewPane>,
     manage_team_page: Entity<ManageTeamPage>,
     calls_page: Entity<CallsPage>,
+    assignments: Entity<AssignmentsPage>,
     calendar_shown: bool,
     calls_shown: bool,
     shown_quick_view: Option<QuickView>,
@@ -285,7 +287,10 @@ pub struct AppShell {
 }
 
 fn covers_conversation(tab: SidebarTab) -> bool {
-    matches!(tab, SidebarTab::Calendar | SidebarTab::Calls)
+    matches!(
+        tab,
+        SidebarTab::Calendar | SidebarTab::Calls | SidebarTab::Assignments
+    )
 }
 
 fn shell_event(event: &AppEvent) -> bool {
@@ -308,6 +313,7 @@ fn shell_event(event: &AppEvent) -> bool {
             | AppEvent::LiveMeeting
             | AppEvent::OrgMessage(_)
             | AppEvent::CallHistory
+            | AppEvent::Education
             | AppEvent::Refresh
     )
 }
@@ -378,6 +384,7 @@ impl AppShell {
         let quick_pane = cx.new(|cx| QuickViewPane::new(state.clone(), activity.clone(), cx));
         let manage_team_page = cx.new(|cx| ManageTeamPage::new(state.clone(), window, cx));
         let calls_page = cx.new(|cx| CallsPage::new(state.clone(), window, cx));
+        let assignments = cx.new(|cx| AssignmentsPage::new(state.clone(), window, cx));
         let agents_panel = crate::agents::runs_handle(cx)
             .map(|runs| cx.new(|cx| crate::agents::AgentsPanel::new(runs, cx)));
         let agents_subscription = agents_panel.as_ref().map(|panel| {
@@ -499,6 +506,11 @@ impl AppShell {
                 if let AppEvent::Settings(section) = event {
                     this.open_settings(*section, window, cx);
                 }
+                if matches!(event, AppEvent::ShowAssignments) {
+                    this.sidebar.update(cx, |sidebar, cx| {
+                        sidebar.open_tab(SidebarTab::Assignments, cx)
+                    });
+                }
                 if matches!(event, AppEvent::Profile) {
                     this.open_profile_card(window, cx);
                 }
@@ -574,6 +586,7 @@ impl AppShell {
             quick_pane,
             manage_team_page,
             calls_page,
+            assignments,
             calendar_shown: false,
             calls_shown: false,
             shown_quick_view: None,
@@ -732,7 +745,15 @@ impl AppShell {
         }
     }
 
-    fn sync_shown(&mut self, calendar_open: bool, calls_open: bool, cx: &mut Context<Self>) {
+    fn sync_shown(
+        &mut self,
+        calendar_open: bool,
+        calls_open: bool,
+        assignments_open: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.assignments
+            .update(cx, |page, cx| page.set_shown(assignments_open, cx));
         if self.calendar_shown != calendar_open {
             self.calendar_shown = calendar_open;
             self.calendar
@@ -888,7 +909,7 @@ impl AppShell {
         let ready = match self.sidebar.read(cx).tab() {
             // Loads its range once the session is up.
             SidebarTab::Calendar => true,
-            SidebarTab::Calls => {
+            SidebarTab::Calls | SidebarTab::Assignments => {
                 window.is_window_active() && (state.engine.is_some() || state.mode.demo)
             }
             _ => window.is_window_active(),
@@ -1357,6 +1378,7 @@ impl AppShell {
         calendar_open: bool,
         quick_view_open: bool,
         calls_open: bool,
+        assignments_open: bool,
         manage_team_open: bool,
         window: &Window,
         cx: &mut Context<Self>,
@@ -1388,6 +1410,11 @@ impl AppShell {
                 },
             ))
             .child(match () {
+                _ if assignments_open => self
+                    .assignments
+                    .clone()
+                    .cached(StyleRefinement::default().flex_1().min_w_0().h_full())
+                    .into_any_element(),
                 _ if calls_open => self
                     .calls_page
                     .clone()
@@ -1473,11 +1500,12 @@ impl Render for AppShell {
         let splash = self.render_splash(window, cx);
         let calendar_open = calendar_tab;
         let calls_open = calls_tab;
-        let show_sidebar = !calendar_open && !calls_open;
-        self.sync_shown(calendar_open, calls_open, cx);
+        let assignments_open = self.sidebar.read(cx).tab() == SidebarTab::Assignments;
+        let show_sidebar = !calendar_open && !calls_open && !assignments_open;
+        self.sync_shown(calendar_open, calls_open, assignments_open, cx);
         let state = self.state.read(cx);
         let quick_view_open = chats_tab && state.quick_view.is_some();
-        let manage_team_open = !calendar_tab && !calls_tab && state.manage_team.is_some();
+        let manage_team_open = show_sidebar && state.manage_team.is_some();
         let banner = state
             .connection_banner_text()
             .filter(|_| !self.splash.is_up())
@@ -1758,6 +1786,7 @@ impl Render for AppShell {
                             calendar_open,
                             quick_view_open,
                             calls_open,
+                            assignments_open,
                             manage_team_open,
                             window,
                             cx,

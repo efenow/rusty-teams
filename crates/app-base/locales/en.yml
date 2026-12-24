@@ -415,6 +415,7 @@ rail:
   teams: Teams
   calendar: Calendar
   calls: Calls
+  assignments: Assignments
   agents: Agents
   shortcut_activity: Open Activity
   shortcut_chats: Show Chats
@@ -422,6 +423,88 @@ rail:
   shortcut_calendar: Open Calendar
   shortcut_calls: Show Calls
   shortcut_agents: Open Agents
+education:
+  title: Assignments
+  search: Search assignments
+  refresh: Refresh
+  loading: "Loading assignments..."
+  all_classes: All classes
+  tab_upcoming: Upcoming
+  tab_past_due: Past due
+  tab_completed: Completed
+  empty_upcoming: Nothing is due
+  empty_past_due: Nothing is past due
+  empty_completed: Nothing turned in yet
+  no_match: No assignment matches
+  today: today
+  tomorrow: tomorrow
+  yesterday: yesterday
+  due: "Due %{time}"
+  no_due_date: No due date
+  closes: "Closes %{time}"
+  past_due: Past due
+  not_turned_in: Not turned in
+  turned_in: Turned in
+  returned: Returned
+  for_revision: Returned for revision
+  excused: Excused
+  state_unknown: State not known
+  points: "%{points} points"
+  points_of: "%{points} / %{max} points"
+  back: Back to assignments
+  open_in_teams: Open in Teams on the web
+  instructions: Instructions
+  materials: Reference materials
+  feedback: Feedback
+  my_work: My work
+  no_work: No work attached
+  add_files: Add files
+  add_link: Add link
+  link_address: Web address
+  link_name: Name (optional)
+  link_invalid: Enter a web address, for example example.org
+  upload_waiting: Waiting
+  upload_running: "Uploading, %{percent} %"
+  turn_in: Turn in
+  turn_in_late: Turn in late
+  turn_in_again: Turn in again
+  turn_in_group: Turn in for group
+  undo: Undo turn in
+  turning_in: "Turning in..."
+  undoing: "Undoing turn in..."
+  adding_link: "Adding link..."
+  check_again: Check again
+  block_uploading: You can turn in when the upload is done
+  block_failed: A file is not uploaded. Retry or remove it to turn in
+  file_not_opened: The file could not be opened
+  saved_list: "Showing what was saved on %{time}."
+  unread_classes: "Not loaded: %{names}"
+  notice_not_turned_in: Not turned in.
+  notice_still_turned_in: Still turned in.
+  notice_link_not_added: The link was not added.
+  notice_not_removed: Nothing was removed.
+  notice_missing: "Turned in, but these files are not part of it: %{names}. Undo the turn-in and add them again."
+  notice_unchecked: "It is not known whether your work was turned in: the connection broke off. Check again before you rely on it."
+  notice_undo_unchecked: "It is not known whether the turn-in was undone: the connection broke off. Check again."
+  problem:
+    offline: No connection to Teams.
+    sign_in: Teams asks you to sign in again.
+    closed: This assignment takes no more work.
+    deleted: This assignment no longer exists.
+    no_access: You no longer have access to this assignment.
+    locked: The file is open somewhere else. Close it and try again.
+    storage_full: The class storage is full.
+    too_many_files: An assignment takes up to 10 files and links.
+    empty_file: The file is empty.
+    already_turned_in: Your work is already turned in. Undo the turn-in to change it.
+    changed: Your work changed on another device. Look at it again.
+    busy: Teams is busy. Try again in a moment.
+    upload_failed: The upload broke off. Try again.
+    not_attached: Teams did not attach it. Refresh before you try again.
+    not_removed: Teams still lists it.
+    not_confirmed: Teams took the request, but still shows the old state. Try again.
+    refused: "Teams refused it (code %{code})."
+    refused_plain: Teams refused it.
 app_menu:
   about: "About %{app}"
   settings: Settings…

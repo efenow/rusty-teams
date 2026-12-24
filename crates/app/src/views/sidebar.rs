@@ -115,6 +115,7 @@ pub enum SidebarTab {
     Channels,
     Calendar,
     Calls,
+    Assignments,
     Agents,
 }
 
@@ -126,6 +127,7 @@ impl SidebarTab {
             SidebarTab::Channels => tr("rail.teams"),
             SidebarTab::Calendar => tr("rail.calendar"),
             SidebarTab::Calls => tr("rail.calls"),
+            SidebarTab::Assignments => tr("rail.assignments"),
             SidebarTab::Agents => tr("rail.agents"),
         }
     }
@@ -138,6 +140,7 @@ impl SidebarTab {
             SidebarTab::Channels => "channels",
             SidebarTab::Calendar => "calendar",
             SidebarTab::Calls => "calls",
+            SidebarTab::Assignments => "assignments",
             SidebarTab::Agents => "agents",
         }
     }
@@ -149,6 +152,7 @@ impl SidebarTab {
             SidebarTab::Channels,
             SidebarTab::Calendar,
             SidebarTab::Calls,
+            SidebarTab::Assignments,
             SidebarTab::Agents,
         ]
         .into_iter()
@@ -578,6 +582,7 @@ impl SidebarView {
             SidebarTab::Calendar => state.calendar_available(),
             SidebarTab::Channels => state.mode.capabilities().teams_and_channels,
             SidebarTab::Calls => state.mode.capabilities().calls(),
+            SidebarTab::Assignments => state.education.student,
             SidebarTab::Activity | SidebarTab::Chats => true,
         }
     }
@@ -621,6 +626,9 @@ impl SidebarView {
                 state.refresh_calendar(cx);
             }),
             SidebarTab::Calendar => self.state.update(cx, |state, cx| state.open_calendar(cx)),
+            SidebarTab::Assignments => self
+                .state
+                .update(cx, |state, cx| state.refresh_class_work(cx)),
             SidebarTab::Activity => {
                 let activity = self.activity_panel.read(cx).activity();
                 activity.update(cx, |activity, cx| activity.mark_seen(cx));
@@ -659,6 +667,7 @@ impl SidebarView {
             SidebarTab::Activity
             | SidebarTab::Calendar
             | SidebarTab::Calls
+            | SidebarTab::Assignments
             | SidebarTab::Agents => None,
         };
         if let Some(selection) = selection {
@@ -2380,7 +2389,9 @@ impl Render for SidebarView {
                 Some(panel) => panel.clone().into_any_element(),
                 None => div().into_any_element(),
             },
-            SidebarTab::Calls | SidebarTab::Calendar => div().into_any_element(),
+            SidebarTab::Calls | SidebarTab::Calendar | SidebarTab::Assignments => {
+                div().into_any_element()
+            }
         };
         let header = match self.tab {
             SidebarTab::Chats => Some(
@@ -2406,7 +2417,10 @@ impl Render for SidebarView {
                     .child(self.channel_filter_bar(cx)),
             ),
             SidebarTab::Agents => Some(page_header(&self.tab.title())),
-            SidebarTab::Activity | SidebarTab::Calls | SidebarTab::Calendar => None,
+            SidebarTab::Activity
+            | SidebarTab::Calls
+            | SidebarTab::Calendar
+            | SidebarTab::Assignments => None,
         };
         v_flex()
             .debug_selector(|| "shell/islands/sidebar".into())

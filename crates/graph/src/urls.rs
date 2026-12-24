@@ -16,6 +16,10 @@ pub fn me() -> String {
     format!("{GRAPH}/v1.0/me?$select=id,displayName,mail,userPrincipalName")
 }
 
+pub fn licences() -> String {
+    format!("{GRAPH}/v1.0/me/licenseDetails?$select=skuPartNumber")
+}
+
 const PHOTO_SIZE: &str = "240x240";
 
 pub fn user_photo(user_id: &str) -> String {

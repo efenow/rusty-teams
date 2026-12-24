@@ -70,7 +70,7 @@ pub(super) fn not_sent(error: &Error) -> bool {
 }
 
 impl WorkProblem {
-    pub(super) fn of(error: &Error) -> Self {
+    pub fn of(error: &Error) -> Self {
         if let Error::Graph(graph::Error::EmptyUpload) = error {
             return WorkProblem::EmptyFile;
         }

@@ -535,6 +535,18 @@ mod frames {
         CallConsult,
     }
 
+    const ASSIGNMENT_BAR: &str = crate::views::assignments::TURN_IN_TAG;
+    const ASSIGNMENTS_ROW: &str = crate::views::assignments::ASSIGNMENTS_ROW_TAG;
+
+    fn show_demo_assignment(visual: &mut VisualTestContext) {
+        visual.update(|_, cx| {
+            let state = cx.global::<AppHandle>().0.clone();
+            state.update(cx, |state, cx| {
+                state.show_assignment("demo-class-biology", "demo-work-cells", cx)
+            })
+        });
+    }
+
     fn parent_of(path: &str) -> Option<&str> {
         path.rsplit_once('/').map(|(parent, _)| parent)
     }
@@ -662,6 +674,8 @@ mod frames {
             .chain(SHARE_GUARDED)
             .chain(CONSULT_GUARDED)
             .chain([
+                &ASSIGNMENT_BAR,
+                &ASSIGNMENTS_ROW,
                 &ACTIVITY_PROPOSALS_TAG,
                 &AGENTS_LIST,
                 &CALENDAR,
@@ -1083,6 +1097,16 @@ mod frames {
                     Some(|visual| visual.dispatch_action(OpenCalendar)),
                 ),
                 Screen::Tab("calls", Some(|visual| visual.dispatch_action(OpenCallsTab))),
+                Screen::Tab("assignment", Some(show_demo_assignment)),
+                Screen::Tab(
+                    "assignments",
+                    Some(|visual| {
+                        visual.update(|_, cx| {
+                            let state = cx.global::<AppHandle>().0.clone();
+                            state.update(cx, |state, cx| state.close_assignment(cx))
+                        })
+                    }),
+                ),
                 Screen::Tab("agents", Some(|visual| visual.dispatch_action(OpenAgents))),
                 Screen::Prejoin,
                 Screen::StatusMenu,
@@ -1200,7 +1224,12 @@ mod frames {
                     }
                     tags
                 } else {
-                    collect(&mut visual, status_menu.then_some(MENU))
+                    let awaited = match screen_name {
+                        "assignment" => Some(ASSIGNMENT_BAR),
+                        "assignments" => Some(ASSIGNMENTS_ROW),
+                        _ => status_menu.then_some(MENU),
+                    };
+                    collect(&mut visual, awaited)
                 };
                 let mut expected = GUARDED.to_vec();
                 if in_call_window {
@@ -1237,6 +1266,14 @@ mod frames {
                         if !crate::views::calls_page::shows_speed_dial(width) {
                             expected.retain(|path| *path != CALLS_SPEED_DIAL);
                         }
+                    }
+                    "assignment" | "assignments" => {
+                        expected.retain(|path| *path != "shell/islands/sidebar");
+                        expected.push(if screen_name == "assignment" {
+                            ASSIGNMENT_BAR
+                        } else {
+                            ASSIGNMENTS_ROW
+                        });
                     }
                     "agents" => expected.push(AGENTS_LIST),
                     "calendar" => {

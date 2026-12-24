@@ -67,6 +67,16 @@ impl Graph {
         Ok(serde_json::from_value(body)?)
     }
 
+    /// Names of the licences the account holds, e.g. `STANDARDWOFFPACK_STUDENT`.
+    pub async fn licence_names(&self) -> Result<Vec<String>> {
+        let scope = Scope::graph("User.ReadBasic.All");
+        let licences: Vec<Value> = self.get_all(&urls::licences(), scope).await?;
+        Ok(licences
+            .iter()
+            .filter_map(|licence| licence.get("skuPartNumber")?.as_str().map(str::to_owned))
+            .collect())
+    }
+
     pub async fn joined_teams(&self) -> Result<Vec<Team>> {
         self.get_all(&urls::joined_teams(), Scope::graph("Team.ReadBasic.All"))
             .await

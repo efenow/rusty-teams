@@ -415,6 +415,7 @@ rail:
   teams: Teams
   calendar: Kalender
   calls: Anrufe
+  assignments: Aufgaben
   agents: Agents
   shortcut_activity: Aktivität öffnen
   shortcut_chats: Chats anzeigen
@@ -422,6 +423,88 @@ rail:
   shortcut_calendar: Kalender öffnen
   shortcut_calls: Anrufe anzeigen
   shortcut_agents: Agents öffnen
+education:
+  title: Aufgaben
+  search: Aufgaben suchen
+  refresh: Aktualisieren
+  loading: "Aufgaben werden geladen..."
+  all_classes: Alle Klassen
+  tab_upcoming: Anstehend
+  tab_past_due: Überfällig
+  tab_completed: Abgeschlossen
+  empty_upcoming: Nichts ist fällig
+  empty_past_due: Nichts ist überfällig
+  empty_completed: Noch nichts abgegeben
+  no_match: Keine Aufgabe passt
+  today: heute
+  tomorrow: morgen
+  yesterday: gestern
+  due: "Fällig %{time}"
+  no_due_date: Kein Fälligkeitsdatum
+  closes: "Schliesst %{time}"
+  past_due: Überfällig
+  not_turned_in: Nicht abgegeben
+  turned_in: Abgegeben
+  returned: Zurückgegeben
+  for_revision: Zur Überarbeitung zurückgegeben
+  excused: Entschuldigt
+  state_unknown: Stand nicht bekannt
+  points: "%{points} Punkte"
+  points_of: "%{points} / %{max} Punkte"
+  back: Zurück zu den Aufgaben
+  open_in_teams: In Teams im Web öffnen
+  instructions: Anweisungen
+  materials: Referenzmaterialien
+  feedback: Feedback
+  my_work: Meine Arbeit
+  no_work: Keine Arbeit angefügt
+  add_files: Dateien hinzufügen
+  add_link: Link hinzufügen
+  link_address: Webadresse
+  link_name: Name (optional)
+  link_invalid: Gib eine Webadresse ein, zum Beispiel example.org
+  upload_waiting: Wartet
+  upload_running: "Wird hochgeladen, %{percent} %"
+  turn_in: Abgeben
+  turn_in_late: Verspätet abgeben
+  turn_in_again: Erneut abgeben
+  turn_in_group: Für die Gruppe abgeben
+  undo: Abgabe rückgängig machen
+  turning_in: "Wird abgegeben..."
+  undoing: "Abgabe wird rückgängig gemacht..."
+  adding_link: "Link wird hinzugefügt..."
+  check_again: Erneut prüfen
+  block_uploading: Abgeben geht, sobald alles hochgeladen ist
+  block_failed: Eine Datei ist nicht hochgeladen. Wiederhole den Upload oder entferne sie, um abzugeben
+  file_not_opened: Die Datei konnte nicht geöffnet werden
+  saved_list: "Gespeicherter Stand vom %{time}."
+  unread_classes: "Nicht geladen: %{names}"
+  notice_not_turned_in: Nicht abgegeben.
+  notice_still_turned_in: Weiterhin abgegeben.
+  notice_link_not_added: Der Link wurde nicht hinzugefügt.
+  notice_not_removed: Es wurde nichts entfernt.
+  notice_missing: "Abgegeben, aber diese Dateien gehören nicht dazu: %{names}. Mach die Abgabe rückgängig und füge sie erneut hinzu."
+  notice_unchecked: "Es ist nicht bekannt, ob deine Arbeit abgegeben wurde: Die Verbindung brach ab. Prüfe erneut, bevor du dich darauf verlässt."
+  notice_undo_unchecked: "Es ist nicht bekannt, ob die Abgabe rückgängig gemacht wurde: Die Verbindung brach ab. Prüfe erneut."
+  problem:
+    offline: Keine Verbindung zu Teams.
+    sign_in: Teams verlangt eine neue Anmeldung.
+    closed: Diese Aufgabe nimmt keine Arbeiten mehr an.
+    deleted: Diese Aufgabe gibt es nicht mehr.
+    no_access: Du hast keinen Zugriff mehr auf diese Aufgabe.
+    locked: Die Datei ist woanders geöffnet. Schliesse sie und versuche es erneut.
+    storage_full: Der Speicher der Klasse ist voll.
+    too_many_files: Eine Aufgabe nimmt bis zu 10 Dateien und Links auf.
+    empty_file: Die Datei ist leer.
+    already_turned_in: Deine Arbeit ist schon abgegeben. Mach die Abgabe rückgängig, um sie zu ändern.
+    changed: Deine Arbeit wurde auf einem anderen Gerät geändert. Sieh sie dir noch einmal an.
+    busy: Teams ist ausgelastet. Versuche es gleich noch einmal.
+    upload_failed: Der Upload brach ab. Versuche es erneut.
+    not_attached: Teams hat es nicht angefügt. Aktualisiere, bevor du es erneut versuchst.
+    not_removed: Teams führt es weiterhin auf.
+    not_confirmed: Teams hat die Anfrage angenommen, zeigt aber noch den alten Stand. Versuche es erneut.
+    refused: "Teams hat es abgelehnt (Code %{code})."
+    refused_plain: Teams hat es abgelehnt.
 app_menu:
   about: "Über %{app}"
   settings: Einstellungen…

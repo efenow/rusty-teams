@@ -49,6 +49,7 @@ fn rail_items(
     calendar: bool,
     show_channels: bool,
     calls: bool,
+    assignments: bool,
     agents_running: Option<usize>,
 ) -> Vec<RailItem> {
     let mut items = vec![
@@ -92,6 +93,19 @@ fn rail_items(
             badge: RailBadge::None,
         },
     ];
+    if assignments {
+        // Where Teams pins it for a school account: right after Teams.
+        items.insert(
+            3,
+            RailItem {
+                tab: SidebarTab::Assignments,
+                label: tr("rail.assignments"),
+                shortcut_label: "Open Assignments",
+                icon: IconName::ClipboardCheck,
+                badge: RailBadge::None,
+            },
+        );
+    }
     if !show_channels {
         items.retain(|item| item.tab != SidebarTab::Channels);
     }
@@ -225,6 +239,7 @@ fn rail_event(event: &AppEvent) -> bool {
             | AppEvent::Directory
             | AppEvent::Status
             | AppEvent::CallHistory
+            | AppEvent::Education
             | AppEvent::Activity
             | AppEvent::Selection
             | AppEvent::Refresh
@@ -255,7 +270,7 @@ impl Render for RailView {
         let active = self.sidebar.read(cx).tab();
         let activity_unread = self.activity.read(cx).feed().bell_count()
             + crate::agent_api::unseen_proposal_count(cx);
-        let (unread_chats, channel_dot, calendar, show_channels, calls, show_agents) = {
+        let (unread_chats, channel_dot, calendar, show_channels, calls, assignments, show_agents) = {
             let state = self.state.read(cx);
             let caps = state.mode.capabilities();
             (
@@ -264,6 +279,7 @@ impl Render for RailView {
                 state.calendar_available(),
                 caps.teams_and_channels,
                 caps.calls(),
+                state.education.student,
                 caps.mcp_agents,
             )
         };
@@ -279,6 +295,7 @@ impl Render for RailView {
             calendar,
             show_channels,
             calls,
+            assignments,
             agents,
         );
         v_flex()
@@ -305,7 +322,7 @@ mod tests {
     fn items_follow_the_spec_order() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, true, true, true, None)
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, true, true, true, false, None)
             .iter()
             .map(|item| item.tab)
             .collect();
@@ -324,7 +341,7 @@ mod tests {
     #[test]
     fn personal_context_shows_only_activity_and_chats() {
         apply_locale("en");
-        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, false, false, None)
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, false, false, false, None)
             .iter()
             .map(|item| item.tab)
             .collect();
@@ -332,10 +349,22 @@ mod tests {
     }
 
     #[test]
+    fn a_student_gets_assignments_after_teams_and_nobody_else_does() {
+        let _guard = crate::i18n::locale_test_lock();
+        apply_locale("en");
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, true, true, true, true, None)
+            .iter()
+            .map(|item| item.tab)
+            .collect();
+        assert_eq!(tabs[2..4], [SidebarTab::Channels, SidebarTab::Assignments]);
+        assert_eq!(tabs.len(), 6);
+    }
+
+    #[test]
     fn calendar_is_left_out_when_unavailable() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, true, true, None)
+        let tabs: Vec<SidebarTab> = rail_items(0, 0, false, false, true, true, false, None)
             .iter()
             .map(|item| item.tab)
             .collect();
@@ -347,14 +376,17 @@ mod tests {
     fn agents_comes_last_and_only_when_actions_exist() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        assert_eq!(rail_items(0, 0, false, true, true, true, None).len(), 5);
-        let with_agents = rail_items(0, 0, false, true, true, true, Some(2));
+        assert_eq!(
+            rail_items(0, 0, false, true, true, true, false, None).len(),
+            5
+        );
+        let with_agents = rail_items(0, 0, false, true, true, true, false, Some(2));
         assert_eq!(with_agents.len(), 6);
         assert_eq!(with_agents[5].tab, SidebarTab::Agents);
         assert_eq!(with_agents[5].label, tr("rail.agents"));
         assert_eq!(with_agents[5].badge, RailBadge::Count(2));
         assert_eq!(
-            rail_items(0, 0, false, true, true, true, Some(0))[5].badge,
+            rail_items(0, 0, false, true, true, true, false, Some(0))[5].badge,
             RailBadge::None
         );
     }
@@ -363,13 +395,13 @@ mod tests {
     fn badges_follow_the_unread_inputs() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let items = rail_items(3, 5, true, true, true, true, None);
+        let items = rail_items(3, 5, true, true, true, true, false, None);
         assert_eq!(items[0].badge, RailBadge::Count(3));
         assert_eq!(items[1].badge, RailBadge::Count(5));
         assert_eq!(items[2].badge, RailBadge::Dot);
         assert_eq!(items[3].badge, RailBadge::None);
         assert_eq!(items[4].badge, RailBadge::None);
-        let quiet = rail_items(0, 0, false, true, true, true, None);
+        let quiet = rail_items(0, 0, false, true, true, true, false, None);
         assert!(quiet.iter().all(|item| item.badge == RailBadge::None));
         assert_eq!(count_badge_for(usize::MAX), RailBadge::Count(u32::MAX));
     }
@@ -379,7 +411,7 @@ mod tests {
     fn every_item_shows_its_shortcut_in_the_tooltip() {
         let _guard = crate::i18n::locale_test_lock();
         apply_locale("en");
-        let items = rail_items(0, 0, false, true, true, true, None);
+        let items = rail_items(0, 0, false, true, true, true, false, None);
         assert_eq!(tooltip_text(&items[0]), "Activity (Ctrl+1)");
         assert!(items.iter().all(|item| tooltip_text(item).ends_with(')')));
     }
