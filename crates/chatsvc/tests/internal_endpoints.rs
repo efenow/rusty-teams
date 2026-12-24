@@ -53,7 +53,6 @@ const ALLOWED_PATHS: &[(&str, &str)] = &[
         "View account web link",
     ),
     ("ui/calendar-state/src/week.rs", "demo join link"),
-    ("cli/src/edu_probe.rs", "read-only education probe"),
 ];
 
 #[test]

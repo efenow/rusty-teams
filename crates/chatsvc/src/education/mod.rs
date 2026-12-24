@@ -173,11 +173,14 @@ impl<T: EducationTransport> Education<T> {
     }
 
     pub async fn assignment(&self, class_id: &str, assignment_id: &str) -> Result<Assignment> {
-        let url = format!(
-            "{}?{ASSIGNMENT_PARTS}",
-            assignment_url(class_id, assignment_id)
-        );
-        let body = self.one(get(url)).await?;
+        let url = assignment_url(class_id, assignment_id);
+        let body = match self.one(get(format!("{url}?{ASSIGNMENT_PARTS}"))).await {
+            // The tags are the part that may be refused. The files have to come along.
+            Err(Error::Session(session::Error::Api {
+                status: 400 | 501, ..
+            })) => self.one(get(format!("{url}?$expand=resources"))).await?,
+            read => read?,
+        };
         parse_assignment(class_id, &body).ok_or_else(|| unexpected("assignment"))
     }
 

@@ -243,11 +243,11 @@ After parity. Not counted in the parity score.
 
 ## Education
 
-School accounts only, in this fork (ADR 0089). Not counted in the parity score.
+School accounts only (ADR 0089). Not counted in the parity score.
 
 | Feature | State | Note |
 |---|---|---|
-| Assignments for students | Partial | App bar entry for accounts with a student licence. List over all classes grouped by due date (Upcoming, Past due with a hint, Completed; class filter, search) with class, tags, points and state. Page with instructions, reference materials (open online, download), own files and links, feedback and points; turn in, turn in late, undo, turn in again. "Turned in" shows only what the server says, an unknown result is said to be unknown; turn-in waits for uploads and is never queued offline; the last read list stays readable offline. Reads checked live on a student account; adding files, turn in and undo ran against the demo and mocks only. Not yet: cloud files, new Office file, rubric, extended due dates per student, Assignments tab in a class team |
+| Assignments for students | Partial | App bar entry for accounts with a student licence: list over all classes, assignment page, files and links, turn in and undo, feedback and points; the last read list works offline. Not yet: cloud files, new Office file, rubric, due dates extended for one student, Assignments tab in a class team |
 | Assignments in Activity, cards and links | Missing | They open in Teams on the web |
 | Assignments and grades for teachers | Missing | Teacher accounts see no Assignments entry yet |
 | Classwork, Class Notebook, Reflect, Insights, Learning Accelerators, quizzes | Missing | |
@@ -256,7 +256,7 @@ School accounts only, in this fork (ADR 0089). Not counted in the parity score.
 
 | Feature | Why |
 |---|---|
-| Personal apps in the app bar | Outside chat and channels. This fork shows the education apps to school accounts (ADR 0089) |
+| Personal apps in the app bar | Outside chat and channels. Exception: the education apps for school accounts (ADR 0089) |
 | Copilot in meetings, intelligent recap, AI notes, Facilitator, Interpreter | Needs a Microsoft 365 Copilot licence; left out on purpose |
 | Teams Premium features (translated captions, watermark, E2EE meetings, templates, branding) | Needs a Teams Premium licence |
 | Phone system: dial pad, park, forwarding, voicemail, delegation, queues | Needs a Teams Phone licence; none on the test account |

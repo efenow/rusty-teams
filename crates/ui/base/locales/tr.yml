@@ -562,7 +562,7 @@ education:
   link_name: "Ad (isteğe bağlı)"
   link_invalid: "Bir web adresi girin, örneğin example.org"
   upload_waiting: "Bekliyor"
-  upload_running: "Karşıya yükleniyor, %%{percent}"
+  upload_running: "Karşıya yükleniyor, %{percent} %"
   turn_in: "Teslim et"
   turn_in_late: "Geç teslim et"
   turn_in_again: "Yeniden teslim et"

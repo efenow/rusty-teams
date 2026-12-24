@@ -289,8 +289,6 @@ Token: Teams web's own client, audience `api://8f348934-64be-4bb2-bc16-c54c96789
 
 Files go through Graph (`Files.ReadWrite.All`) into the submission's drive folder.
 
-`teams-probe edu` (`crates/cli/src/edu_probe.rs`) checks the read paths above and prints status codes and counts only.
-
 ## Open follow-ups
 
 - Graph calls above live in `chatsvc` and `calling`, not in the `graph` crate.

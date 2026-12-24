@@ -74,6 +74,14 @@ async fn a_service_that_refuses_the_parts_still_lists() {
     assert!(client.assignments("class-1").await.is_err());
 }
 
+#[tokio::test]
+async fn an_assignment_opens_with_its_files_when_the_tags_are_refused() {
+    let client = Canned::new(vec![(400, json!({})), (200, json!({"id": "a"}))]);
+    client.assignment("class-1", "a").await.unwrap();
+    let sent = client.transport.sent.lock().unwrap();
+    assert!(sent[1].url.ends_with("/assignments/a?$expand=resources"));
+}
+
 #[test]
 fn a_submission_names_its_student_and_an_assignment_its_tags() {
     let read = parse_submission(&json!({"id": "s", "recipient": {

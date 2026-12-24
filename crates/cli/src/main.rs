@@ -1,6 +1,5 @@
 mod cache_commands;
 mod chat_commands;
-mod edu_probe;
 mod target;
 
 use std::path::PathBuf;
@@ -45,8 +44,6 @@ enum Command {
         #[arg(long)]
         database: Option<PathBuf>,
     },
-    /// Read-only education check: granted scopes, status codes and counts, no content.
-    Edu,
     /// Print the recent messages of a chat or channel, matched by title substring or id.
     Read {
         chat: String,
@@ -115,7 +112,6 @@ async fn run(arguments: Arguments) -> BoxedResult<()> {
             chat_limit,
         } => cache_commands::sync(graph, database, chat_limit).await?,
         Command::Open { title, database } => cache_commands::open(graph, database, &title).await?,
-        Command::Edu => edu_probe::run(graph.session()).await,
         Command::Read {
             chat,
             limit,
