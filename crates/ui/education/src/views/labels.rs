@@ -313,6 +313,7 @@ mod tests {
                 resources: Vec::new(),
                 submitted_resources: Vec::new(),
                 feedback: None,
+                feedback_html: false,
                 points: None,
             }),
         }

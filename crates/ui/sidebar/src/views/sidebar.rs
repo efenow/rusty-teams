@@ -667,6 +667,12 @@ impl SidebarView {
             {
                 this.open_tab(SidebarTab::Chats, cx);
             }
+            if matches!(event, AppEvent::Education)
+                && this.tab == SidebarTab::Assignments
+                && !this.tab_available(this.tab, cx)
+            {
+                this.open_tab(SidebarTab::Chats, cx);
+            }
             if matches!(event, AppEvent::SyncProgress) {
                 this.follow_sync(cx);
             }

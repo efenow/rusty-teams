@@ -616,7 +616,8 @@ impl AppState {
             crate::call::calendar_prefs::load_calendar_prefs(&store).mailbox_locale;
         let regional_prefs = crate::regional_format::load_regional_prefs(&store);
         let copilot_licence = crate::copilot_licence::load(&store);
-        let education = crate::education::EducationState::load(&store, mode.demo, mode.read_only);
+        let school_demo = mode.demo && !mode.capabilities().personal_chat;
+        let education = crate::education::EducationState::load(&store, school_demo, mode.read_only);
         let mut state = AppState {
             education,
             account: Account::default(),

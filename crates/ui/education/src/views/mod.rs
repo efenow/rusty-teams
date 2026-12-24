@@ -69,6 +69,21 @@ pub struct AssignmentsPage {
     _refresh: Option<Task<()>>,
 }
 
+/// A teacher's text, as HTML or plain.
+fn text_blocks(text: &str, html: bool) -> Vec<Block> {
+    let source = if html {
+        text.to_owned()
+    } else {
+        teams_core::plain_text_to_html(text)
+    };
+    layout_blocks(&teams_core::html_to_spans(&source))
+}
+
+/// Pictures are not loaded, so the page says that there are some.
+fn has_pictures(text: &str, html: bool) -> bool {
+    html && text.to_ascii_lowercase().contains("<img")
+}
+
 impl AssignmentsPage {
     pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut input = |key: &str| {
@@ -162,13 +177,7 @@ impl AssignmentsPage {
             .as_ref()
             .is_none_or(|(known, _)| known != text)
         {
-            let source = if html {
-                text.to_owned()
-            } else {
-                teams_core::plain_text_to_html(text)
-            };
-            let blocks = layout_blocks(&teams_core::html_to_spans(&source));
-            self.instructions = Some((text.to_owned(), blocks));
+            self.instructions = Some((text.to_owned(), text_blocks(text, html)));
         }
         self.instructions
             .as_ref()

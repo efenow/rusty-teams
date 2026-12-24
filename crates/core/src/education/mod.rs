@@ -160,7 +160,9 @@ pub struct ClassWork {
 }
 
 /// The submission of `me` among those the account may see. An owner of a class sees everybody's:
-/// somebody else's must never show, or be changed, as the own one.
+/// somebody else's must never show, or be changed, as the own one. A group submission names no
+/// student. shortcut: an owner of a class with exactly one group submission sees that one as the
+/// own, until the members of a group are read.
 fn own_submission(submissions: Vec<Submission>, me: &str) -> Option<Submission> {
     let alone = submissions.len() == 1;
     submissions
@@ -324,7 +326,11 @@ async fn attach<R: WorkRemote>(
     match (check(remote, path, &is_new).await, sent) {
         (Some(submission), _) if is_new(&submission) => Ok(submission),
         (Some(_), Err(error)) => Err(NotAttached {
-            problem: WorkProblem::of(&error),
+            // The submission was just read: neither the assignment nor the work is what is gone.
+            problem: match WorkProblem::of(&error) {
+                WorkProblem::Deleted | WorkProblem::Changed => WorkProblem::NotAttached,
+                problem => problem,
+            },
             certain: !may_have_been_done(&error),
         }),
         (Some(_), Ok(())) => Err(NotAttached {
@@ -423,6 +429,24 @@ pub async fn add_work_file<R: WorkRemote>(
     Err(failure.problem.into())
 }
 
+/// Gives up on a file that is in the drive and whose place in the submission is open. Returns
+/// the submission when it holds the file after all.
+pub async fn discard_upload<R: WorkRemote>(
+    remote: &R,
+    path: &SubmissionPath,
+    file: &UploadedFile,
+) -> std::result::Result<Option<Submission>, WorkProblem> {
+    let current = read(remote, path).await?;
+    if holds_file(&current, &file.item_id) {
+        return Ok(Some(current));
+    }
+    // It is no part of the work either way, so a file that stays must not block the turn-in.
+    if remote.delete_upload(file).await.is_err() {
+        log::warn!("education: an upload that was not attached stays in the folder");
+    }
+    Ok(None)
+}
+
 async fn upload_work<R: WorkRemote>(
     remote: &R,
     path: &SubmissionPath,
@@ -460,6 +484,11 @@ pub async fn add_work_link<R: WorkRemote>(
     url: &str,
 ) -> std::result::Result<Submission, WorkProblem> {
     let before = read(remote, path).await?;
+    let holds_link = |resource: &EduResource| resource.link.as_deref() == Some(url);
+    if before.resources.iter().any(holds_link) {
+        // An earlier try whose answer got lost.
+        return Ok(before);
+    }
     may_grow(&before)?;
     let resource = NewResource::Link {
         name: name.to_owned(),
@@ -505,12 +534,12 @@ pub enum TurnInResult {
     /// The server's submission reads as turned in. [`missing_files`] tells whether it holds
     /// everything.
     TurnedIn(Submission),
-    /// The server's submission reads as not turned in, or nothing was sent.
+    /// The server refused it, or nothing was sent.
     NotTurnedIn {
         problem: WorkProblem,
         submission: Option<Submission>,
     },
-    /// The request went out, and the submission could not be read since.
+    /// The request went out and may still be carried out.
     Unknown,
 }
 
@@ -572,14 +601,16 @@ pub async fn turn_in<R: WorkRemote>(
         return refused(WorkProblem::of(error), Some(before));
     }
     let is_in = |submission: &Submission| submission.status == SubmissionStatus::Submitted;
-    match check(remote, path, is_in).await {
-        Some(submission) if is_in(&submission) => TurnInResult::TurnedIn(submission),
-        Some(submission) => refused(
-            sent.err()
-                .map_or(WorkProblem::NotConfirmed, |error| WorkProblem::of(&error)),
-            Some(submission),
-        ),
-        None => TurnInResult::Unknown,
+    // The list of turned in files can follow a moment after the state.
+    let is_whole =
+        |submission: &Submission| is_in(submission) && missing_files(submission).is_empty();
+    match (check(remote, path, is_whole).await, sent) {
+        (Some(submission), _) if is_in(&submission) => TurnInResult::TurnedIn(submission),
+        (Some(submission), Err(error)) if !may_have_been_done(&error) => {
+            refused(WorkProblem::of(&error), Some(submission))
+        }
+        // Taken, or perhaps taken, and not visible yet.
+        _ => TurnInResult::Unknown,
     }
 }
 
@@ -600,6 +631,8 @@ pub async fn undo_turn_in<R: WorkRemote>(remote: &R, path: &SubmissionPath) -> U
         return refused(WorkProblem::Changed, Some(before));
     }
     let sent = remote.unsubmit(path).await;
+    // The teacher may have returned it in the same moment.
+    let is_open = |submission: &Submission| accepts_changes(submission).is_ok();
     match (check(remote, path, is_open).await, sent) {
         (Some(submission), _) if is_open(&submission) => UndoResult::Undone(submission),
         (Some(submission), Err(error)) if !may_have_been_done(&error) => {

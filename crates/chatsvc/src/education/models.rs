@@ -92,6 +92,8 @@ pub struct Submission {
     pub submitted_resources: Vec<EduResource>,
     /// Only what the teacher returned. The service also lists empty and unpublished outcomes.
     pub feedback: Option<String>,
+    #[serde(default)]
+    pub feedback_html: bool,
     pub points: Option<f64>,
 }
 
@@ -176,9 +178,7 @@ pub fn parse_assignment(class_id: &str, value: &Value) -> Option<Assignment> {
             _ => AssignmentStatus::Unknown,
         },
         instructions: instructions.and_then(|body| text(body, "content")),
-        instructions_html: instructions
-            .and_then(|body| text(body, "contentType"))
-            .is_some_and(|kind| kind.eq_ignore_ascii_case("html")),
+        instructions_html: instructions.is_some_and(is_html),
         assigned_at: time(value, "assignedDateTime"),
         due_at: time(value, "dueDateTime"),
         closes_at: time(value, "closeDateTime"),
@@ -196,6 +196,10 @@ pub fn parse_assignment(class_id: &str, value: &Value) -> Option<Assignment> {
     })
 }
 
+fn is_html(body: &Value) -> bool {
+    text(body, "contentType").is_some_and(|kind| kind.eq_ignore_ascii_case("html"))
+}
+
 pub fn parse_submission(value: &Value) -> Option<Submission> {
     let status = match value.get("status").and_then(Value::as_str) {
         Some("working") => SubmissionStatus::Working,
@@ -207,6 +211,8 @@ pub fn parse_submission(value: &Value) -> Option<Submission> {
     };
     let outcomes: Vec<Value> = list(value, "outcomes").collect();
     let outcome = |name: &str| outcomes.iter().find(|item| type_name(item) == name);
+    let feedback = outcome("educationFeedbackOutcome")
+        .and_then(|item| item.pointer("/publishedFeedback/text"));
     Some(Submission {
         id: text(value, "id")?,
         owner_id: value
@@ -228,9 +234,8 @@ pub fn parse_submission(value: &Value) -> Option<Submission> {
         submitted_resources: list(value, "submittedResources")
             .filter_map(|item| parse_resource(&item))
             .collect(),
-        feedback: outcome("educationFeedbackOutcome")
-            .and_then(|item| item.pointer("/publishedFeedback/text"))
-            .and_then(|feedback| text(feedback, "content")),
+        feedback: feedback.and_then(|body| text(body, "content")),
+        feedback_html: feedback.is_some_and(is_html),
         points: outcome("educationPointsOutcome")
             .and_then(|item| item.pointer("/publishedPoints/points"))
             .and_then(Value::as_f64),

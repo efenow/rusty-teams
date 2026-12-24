@@ -13,10 +13,10 @@ use gpui_kit::*;
 use super::actions::{NewChat, OpenSearch, OpenSwitcher, ReplyToHovered, ToggleCallMute};
 use super::activity_panel::{ActivityPanel, ActivityPanelEvent};
 use super::app_hooks::{AppHooks, UserInputHandle, pop_out_conversation};
+use super::assignments::AssignmentsPage;
 use super::calendar_event_dialog::{EventPeek, EventPeekEvent};
 use super::calendar_view::CalendarView;
 use super::call_pop_out::on_share_view_keys;
-use super::assignments::AssignmentsPage;
 use super::calls_page::CallsPage;
 use super::chat_pop_out;
 use super::cold_start_email::ColdStartEmailPrompt;
@@ -2052,8 +2052,8 @@ impl Render for AppShell {
         let assignments_open = assignments_tab && !search_open;
         let show_sidebar = !calendar_open && !calls_open && !assignments_open && !search_open;
         let quick_view_open = chats_tab && self.state.read(cx).quick_view.is_some();
-        let manage_team_open =
-            !covers_conversation(self.sidebar.read(cx).tab()) && self.state.read(cx).manage_team.is_some();
+        let manage_team_open = !covers_conversation(self.sidebar.read(cx).tab())
+            && self.state.read(cx).manage_team.is_some();
         self.sync_shown(
             calendar_open,
             calls_open,

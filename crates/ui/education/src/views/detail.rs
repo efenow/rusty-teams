@@ -19,8 +19,8 @@ use super::labels::{
     status_text, turn_in_text, upload_problem_text,
 };
 use super::{
-    AssignmentsPage, HEADER_HEIGHT, PAGE_PADDING, Section, banner, centered, icon_button,
-    refresh_button, saved_time, tag,
+    AssignmentsPage, HEADER_HEIGHT, PAGE_PADDING, Section, banner, centered, has_pictures,
+    icon_button, refresh_button, saved_time, tag, text_blocks,
 };
 use crate::education::{UploadState, WorkAction, WorkNotice, WorkProgress, WorkUpload};
 use crate::i18n::{tr, tr_with};
@@ -379,14 +379,22 @@ impl AssignmentsPage {
             });
         file_row(format!("{prefix}-{}", resource.id))
             .cursor_pointer()
+            .when(resource.link.is_some(), |row| row.py(px(8.)))
             .hover(|row| row.bg(theme::row_hover()))
             .child(mark)
             .child(
-                div()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .child(resource.name.clone()),
+                    .child(div().truncate().child(resource.name.clone()))
+                    // A name can say anything, so the address shows too.
+                    .children(resource.link.clone().map(|link| {
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(theme::text_muted())
+                            .child(link)
+                    })),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.app
@@ -528,7 +536,10 @@ impl AssignmentsPage {
                     div()
                         .text_size(px(13.))
                         .text_color(theme::text_muted())
-                        .child(tr("education.no_work")),
+                        .child(match item.submission {
+                            Some(_) => tr("education.no_work"),
+                            None => tr("education.state_unknown"),
+                        }),
                 )
             })
             .when(state.can_edit && self.adding_link, |work| {
@@ -711,7 +722,14 @@ impl AssignmentsPage {
                 let blocks = self
                     .instruction_blocks(text, item.assignment.instructions_html)
                     .to_vec();
-                render_blocks(&blocks, "assignment-instructions", false, cx)
+                v_flex()
+                    .gap(px(8.))
+                    .child(render_blocks(&blocks, "assignment-instructions", false, cx))
+                    .when(
+                        has_pictures(text, item.assignment.instructions_html),
+                        |part| part.child(quiet(tr("education.pictures"))),
+                    )
+                    .into_any_element()
             }
             None => quiet(tr("education.none")).into_any_element(),
         };
@@ -745,15 +763,14 @@ impl AssignmentsPage {
         let feedback = item
             .submission
             .as_ref()
-            .and_then(|submission| submission.feedback.as_ref())
-            .map(|text| {
-                let blocks = app_ui_kit::render::layout_blocks(&teams_core::html_to_spans(text));
-                section(tr("education.feedback")).child(render_blocks(
-                    &blocks,
-                    "assignment-feedback",
-                    false,
-                    cx,
-                ))
+            .and_then(|own| Some((own.feedback.as_ref()?, own.feedback_html)))
+            .map(|(text, html)| {
+                let blocks = text_blocks(text, html);
+                section(tr("education.feedback"))
+                    .child(render_blocks(&blocks, "assignment-feedback", false, cx))
+                    .when(has_pictures(text, html), |part| {
+                        part.child(quiet(tr("education.pictures")))
+                    })
             });
         let points = section(tr("education.points_title")).child(quiet(
             points_text(&item).unwrap_or_else(|| tr("education.no_points")),

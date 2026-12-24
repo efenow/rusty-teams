@@ -250,3 +250,16 @@ async fn a_refused_write_is_an_error() {
     let client = Canned::new(vec![(400, json!({"error": {"message": "closed"}}))]);
     assert!(client.submit(&path()).await.is_err());
 }
+
+#[test]
+fn plain_feedback_is_not_taken_for_html() {
+    let feedback = |kind: &str| {
+        parse_submission(&json!({"id": "s", "outcomes": [{
+            "@odata.type": "#microsoft.education.assignments.api.educationFeedbackOutcome",
+            "publishedFeedback": {"text": {"content": "use <main>", "contentType": kind}}}]}))
+        .unwrap()
+    };
+    assert_eq!(feedback("text").feedback.as_deref(), Some("use <main>"));
+    assert!(!feedback("text").feedback_html);
+    assert!(feedback("html").feedback_html);
+}

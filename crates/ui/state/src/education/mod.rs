@@ -52,7 +52,14 @@ pub struct WorkUpload {
     pub path: PathBuf,
     pub state: UploadState,
     /// Set when the file is in the drive and only its place in the submission is open.
-    uploaded: Option<UploadedFile>,
+    uploaded: Option<InDrive>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct InDrive {
+    file: UploadedFile,
+    /// Of the content that was uploaded. A file changed since is uploaded again.
+    content: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,13 +248,16 @@ impl EducationState {
     }
 
     /// The server answered after a turn-in or undo whose result was unknown. Not done is said
-    /// out loud: the warning must not just go away.
+    /// out loud: the warning must not just go away. An answer without a state settles nothing.
     fn settle_unchecked(&mut self, assignment_id: &str, status: Option<SubmissionStatus>) {
         let progress = self.progress_mut(assignment_id);
         let Some(WorkNotice::Unchecked(action)) = progress.notice else {
             return;
         };
-        let turned_in = status == Some(SubmissionStatus::Submitted);
+        let turned_in = match status {
+            None | Some(SubmissionStatus::Unknown) => return,
+            Some(status) => status == SubmissionStatus::Submitted,
+        };
         progress.notice = match action {
             WorkAction::TurningIn if !turned_in => {
                 Some(WorkNotice::NotTurnedIn(WorkProblem::NotConfirmed))
@@ -282,10 +292,10 @@ impl EducationState {
     /// say "Turned in" about work that was given back since.
     fn put_work(&mut self, mut work: ClassWork) {
         for item in &mut work.items {
-            if let Some(known) = self.item(&item.assignment.id) {
-                if item.assignment.resources.is_empty() {
-                    item.assignment.resources = known.assignment.resources.clone();
-                }
+            if let Some(known) = self.item(&item.assignment.id)
+                && item.assignment.resources.is_empty()
+            {
+                item.assignment.resources = known.assignment.resources.clone();
             }
         }
         let unread = |item: &&WorkItem| work.unread_classes.contains(&item.assignment.class_id);
@@ -300,6 +310,14 @@ impl EducationState {
             })
             .collect();
         work.items.extend(kept);
+        // Gone from the list while something runs on it: the result still needs its place.
+        let busy = |item: &&WorkItem| {
+            let id = &item.assignment.id;
+            self.progress.get(id).is_some_and(|one| !one.is_idle())
+                && !work.items.iter().any(|other| other.assignment.id == *id)
+        };
+        let busy: Vec<WorkItem> = self.work.items.iter().filter(busy).cloned().collect();
+        work.items.extend(busy);
         self.work = work;
     }
 
@@ -319,7 +337,7 @@ impl EducationState {
 /// with one request. Names look like `M365EDU_A3_STUUSEBNFT` and `STANDARDWOFFPACK_STUDENT`.
 fn is_student_licence(sku: &str) -> bool {
     let sku = sku.to_ascii_uppercase();
-    sku.contains("STUDENT") || sku.contains("STUUSEBNFT") || sku.contains("_STU")
+    sku.contains("STUDENT") || sku.contains("STUUSEBNFT")
 }
 
 #[cfg(test)]

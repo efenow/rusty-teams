@@ -1,3 +1,4 @@
+use std::hash::{Hash as _, Hasher as _};
 use std::path::PathBuf;
 
 use chatsvc::education::{EduResource, SubmissionPath};
@@ -7,7 +8,7 @@ use graph::DriveFolder;
 use teams_core::education::{self, TurnInResult, UndoResult, WorkProblem};
 
 use super::{
-    META_STUDENT, META_WORK, Remote, UploadProblem, UploadState, WorkAction, WorkNotice,
+    InDrive, META_STUDENT, META_WORK, Remote, UploadProblem, UploadState, WorkAction, WorkNotice,
     WorkUpload, is_student_licence,
 };
 use app_base::downloads::{self, DownloadKey};
@@ -19,6 +20,17 @@ use crate::runtime;
 
 /// Reads a file for an upload, or says why it cannot be used.
 pub type ReadFile = fn(&std::path::Path) -> Result<Vec<u8>, String>;
+
+/// The name of an upload among what is being removed.
+fn upload_key(upload_id: u64) -> String {
+    format!("upload-{upload_id}")
+}
+
+fn content_mark(bytes: &[u8]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    bytes.hash(&mut hasher);
+    hasher.finish()
+}
 
 /// Runs a call on the live school service or on the demo's.
 macro_rules! on_remote {
@@ -142,6 +154,10 @@ impl AppState {
                         state.education.load_problem = None;
                         state.education.put_work(work);
                         state.save_class_work();
+                        // Its page says what became of an assignment that left the list.
+                        if state.education.open_item().is_none() {
+                            state.reload_open_assignment(cx);
+                        }
                     }
                     Err(problem) => state.education.load_problem = Some(problem),
                 }
@@ -277,7 +293,13 @@ impl AppState {
         read: ReadFile,
         cx: &mut Context<Self>,
     ) {
-        if !self.education.may_edit(assignment_id) {
+        let may_edit = self.education.may_edit(assignment_id);
+        let progress = self.education.progress_mut(assignment_id);
+        let failed = progress
+            .uploads
+            .iter()
+            .any(|upload| upload.id == upload_id && matches!(upload.state, UploadState::Failed(_)));
+        if !may_edit || !failed || progress.removing.contains(&upload_key(upload_id)) {
             return;
         }
         self.set_upload(assignment_id, upload_id, UploadState::Waiting);
@@ -291,13 +313,50 @@ impl AppState {
         upload_id: u64,
         cx: &mut Context<Self>,
     ) {
-        self.education
-            .progress_mut(assignment_id)
-            .uploads
-            .retain(|upload| {
-                upload.id != upload_id || !matches!(upload.state, UploadState::Failed(_))
-            });
+        let target = self.school().zip(self.submission_path(assignment_id));
+        let progress = self.education.progress_mut(assignment_id);
+        let Some(upload) = progress.uploads.iter().find(|upload| {
+            upload.id == upload_id && matches!(upload.state, UploadState::Failed(_))
+        }) else {
+            return;
+        };
+        let Some((in_drive, (school, path))) = upload.uploaded.clone().zip(target) else {
+            progress.uploads.retain(|upload| upload.id != upload_id);
+            return self.education_changed(cx);
+        };
+        // The file is in the class folder, and may even be part of the work by now.
+        if !progress.removing.insert(upload_key(upload_id)) {
+            return;
+        }
+        progress.notice = None;
         self.education_changed(cx);
+        let done = runtime::spawn(async move {
+            on_remote!(school, |school| education::discard_upload(
+                school,
+                &path,
+                &in_drive.file
+            ))
+        });
+        let assignment_id = assignment_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let done = done.await.unwrap_or(Err(WorkProblem::Offline));
+            this.update(cx, |state, cx| {
+                let progress = state.education.progress_mut(&assignment_id);
+                progress.removing.remove(&upload_key(upload_id));
+                match done {
+                    Ok(held) => {
+                        progress.uploads.retain(|upload| upload.id != upload_id);
+                        if let Some(submission) = held {
+                            state.put_submission(&assignment_id, submission);
+                        }
+                    }
+                    Err(problem) => progress.notice = Some(WorkNotice::NotRemoved(problem)),
+                }
+                state.education_changed(cx);
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn set_upload(&mut self, assignment_id: &str, upload_id: u64, new: UploadState) {
@@ -342,13 +401,19 @@ impl AppState {
                 .await
                 .unwrap_or_else(|error| Err(error.to_string()))
                 .map_err(|reason| (UploadProblem::File(reason), uploaded.clone()))?;
+            let content = content_mark(&bytes);
+            let same = uploaded.filter(|earlier| earlier.content == content);
+            let uploaded = same.map(|earlier| earlier.file);
             let progress = move |done| {
                 let _ = percent.send(done);
             };
             on_remote!(school, |school| education::add_work_file(
                 school, &path, &name, &bytes, uploaded, &progress
             ))
-            .map_err(|failure| (UploadProblem::Work(failure.problem), failure.uploaded))
+            .map_err(|failure| {
+                let uploaded = failure.uploaded.map(|file| InDrive { file, content });
+                (UploadProblem::Work(failure.problem), uploaded)
+            })
         });
         let assignment_id = assignment_id.to_owned();
         cx.spawn(async move |this, cx| {
@@ -360,9 +425,10 @@ impl AppState {
                 })
                 .ok();
             }
-            let done = done
-                .await
-                .unwrap_or(Err((UploadProblem::Work(WorkProblem::Offline), None)));
+            let done = done.await.unwrap_or_else(|_| {
+                let problem = UploadProblem::Work(WorkProblem::Offline);
+                Err((problem, upload.uploaded.clone()))
+            });
             this.update(cx, |state, cx| {
                 match done {
                     Ok(submission) => {
@@ -374,7 +440,7 @@ impl AppState {
                         let uploads = &mut state.education.progress_mut(&assignment_id).uploads;
                         if let Some(failed) = uploads.iter_mut().find(|one| one.id == upload.id) {
                             failed.state = UploadState::Failed(problem);
-                            failed.uploaded = uploaded.or(failed.uploaded.take());
+                            failed.uploaded = uploaded;
                         }
                     }
                 }
@@ -572,7 +638,9 @@ impl AppState {
         if let Some(link) = &resource.link {
             // Like a link in a message, so the student sees which site opens.
             if link.starts_with("https://") || link.starts_with("http://") {
-                app_ui_kit::render::hooks::open_link(link, cx);
+                // Later: the shell opens it with an update of this same state.
+                let link = link.clone();
+                cx.defer(move |cx| app_ui_kit::render::hooks::open_link(&link, cx));
             }
             return;
         }

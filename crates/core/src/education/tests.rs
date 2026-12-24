@@ -63,6 +63,7 @@ fn submission(status: SubmissionStatus, resources: Vec<EduResource>) -> Submissi
         resources,
         submitted_resources: Vec::new(),
         feedback: None,
+        feedback_html: false,
         points: None,
     }
 }
@@ -278,16 +279,16 @@ async fn a_turn_in_is_confirmed_by_the_server() {
 }
 
 #[tokio::test]
-async fn an_accepted_request_that_changed_nothing_is_not_a_turn_in() {
+async fn an_accepted_request_that_changed_nothing_is_no_answer() {
     let mut server = working();
     server.write = Write::Ignored;
     let result = turn_in(&server, &path(), &shown()).await;
-    assert_eq!(problem(result), WorkProblem::NotConfirmed);
+    assert_eq!(result, TurnInResult::Unknown);
     assert_eq!(server.calls(), ["submit"]);
 }
 
 #[tokio::test]
-async fn after_a_timeout_the_server_state_decides_and_nothing_is_sent_twice() {
+async fn after_a_timeout_only_the_server_says_turned_in_and_nothing_is_sent_twice() {
     let mut server = working();
     server.write = Write::DoneThenLost;
     assert!(is_turned_in(&turn_in(&server, &path(), &shown()).await));
@@ -295,9 +296,41 @@ async fn after_a_timeout_the_server_state_decides_and_nothing_is_sent_twice() {
 
     let mut server = working();
     server.write = Write::Lost;
+    // The request may still be carried out: "not turned in" would be a guess.
     let result = turn_in(&server, &path(), &shown()).await;
-    assert_eq!(problem(result), WorkProblem::Offline);
+    assert_eq!(result, TurnInResult::Unknown);
     assert_eq!(server.calls(), ["submit"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_given_up_leaves_the_drive_unless_the_work_holds_it() {
+    let file = |item_id: &str| UploadedFile {
+        drive_id: "d".into(),
+        item_id: item_id.into(),
+        name: "Essay.docx".into(),
+        web_url: String::new(),
+        web_dav_url: None,
+        etag: String::new(),
+        home_drive: false,
+    };
+    let server = working();
+    let held = discard_upload(&server, &path(), &file("r1")).await.unwrap();
+    assert!(held.is_some() && server.calls().is_empty());
+    let gone = discard_upload(&server, &path(), &file("other")).await;
+    assert_eq!(gone, Ok(None));
+    assert_eq!(server.calls(), ["delete upload"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_link_the_work_already_holds_is_not_added_again() {
+    let server = working();
+    for _ in 0..2 {
+        let after = add_work_link(&server, &path(), "Link", "https://example.org")
+            .await
+            .unwrap();
+        assert_eq!(after.resources.len(), 2);
+    }
+    assert_eq!(server.calls(), ["attach"]);
 }
 
 #[tokio::test]

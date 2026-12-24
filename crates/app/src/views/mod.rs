@@ -32,6 +32,7 @@ pub(crate) use app_conversation::views::{
 pub(crate) use app_conversation::views::{
     chat_pop_out, conversation, forward_dialog, quick_view_pane,
 };
+pub(crate) use app_education::views as assignments;
 #[cfg(test)]
 pub(crate) use app_people::views::new_chat;
 pub(crate) use app_people::views::{profile_card, search_page, switcher};
@@ -39,7 +40,6 @@ pub(crate) use app_sidebar::views::{
     activity_panel, downloads_dialog, rail, sidebar, status_menu, status_message_dialog,
     window_zoom,
 };
-pub(crate) use app_education::views as assignments;
 pub(crate) use app_ui_kit::widgets;
 #[cfg(test)]
 pub(crate) use app_ui_kit::{reaction_proposal_pill, settings_rows};

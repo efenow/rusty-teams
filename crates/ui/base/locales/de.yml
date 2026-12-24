@@ -554,6 +554,7 @@ education:
   back: Zurück
   open_in_teams: In Teams im Web öffnen
   instructions: Anweisungen
+  pictures: "Der Text enthält Bilder. Sie sind in Teams im Web zu sehen."
   materials: Referenzmaterialien
   feedback: Feedback
   my_work: Meine Arbeit
@@ -581,8 +582,8 @@ education:
   notice_link_not_added: Der Link wurde nicht hinzugefügt.
   notice_not_removed: Es wurde nichts entfernt.
   notice_missing: "Abgegeben, aber diese Dateien gehören nicht dazu: %{names}. Mach die Abgabe rückgängig und füge sie erneut hinzu."
-  notice_unchecked: "Es ist nicht bekannt, ob deine Arbeit abgegeben wurde: Die Verbindung brach ab. Prüfe erneut, bevor du dich darauf verlässt."
-  notice_undo_unchecked: "Es ist nicht bekannt, ob die Abgabe rückgängig gemacht wurde: Die Verbindung brach ab. Prüfe erneut."
+  notice_unchecked: "Es ist nicht bekannt, ob deine Arbeit abgegeben wurde: Teams hat es nicht bestätigt. Prüfe erneut, bevor du dich darauf verlässt."
+  notice_undo_unchecked: "Es ist nicht bekannt, ob die Abgabe rückgängig gemacht wurde: Teams hat es nicht bestätigt. Prüfe erneut."
   due_at: "Fällig um %{time}"
   due_today: Heute fällig
   due_yesterday: Gestern fällig
@@ -623,7 +624,7 @@ education:
     not_attached: Teams hat es nicht angefügt. Aktualisiere, bevor du es erneut versuchst.
     not_removed: Teams führt es weiterhin auf.
     unclear: Es ist nicht bekannt, ob Teams es übernommen hat. Aktualisiere, bevor du es erneut versuchst.
-    not_confirmed: Teams hat die Anfrage angenommen, zeigt aber noch den alten Stand. Versuche es erneut.
+    not_confirmed: Teams zeigt noch den alten Stand. Versuche es erneut.
     refused: "Teams hat es abgelehnt (Code %{code})."
     refused_plain: Teams hat es abgelehnt.
 app_menu:

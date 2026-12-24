@@ -554,6 +554,7 @@ education:
   back: Back
   open_in_teams: Open in Teams on the web
   instructions: Instructions
+  pictures: "The text has pictures. They show in Teams on the web."
   materials: Reference materials
   feedback: Feedback
   my_work: My work
@@ -581,8 +582,8 @@ education:
   notice_link_not_added: The link was not added.
   notice_not_removed: Nothing was removed.
   notice_missing: "Turned in, but these files are not part of it: %{names}. Undo the turn-in and add them again."
-  notice_unchecked: "It is not known whether your work was turned in: the connection broke off. Check again before you rely on it."
-  notice_undo_unchecked: "It is not known whether the turn-in was undone: the connection broke off. Check again."
+  notice_unchecked: "It is not known whether your work was turned in: Teams did not confirm it. Check again before you rely on it."
+  notice_undo_unchecked: "It is not known whether the turn-in was undone: Teams did not confirm it. Check again."
   due_at: "Due at %{time}"
   due_today: Due today
   due_yesterday: Due yesterday
@@ -623,7 +624,7 @@ education:
     not_attached: Teams did not attach it. Refresh before you try again.
     not_removed: Teams still lists it.
     unclear: It is not known whether Teams took it. Refresh before you try again.
-    not_confirmed: Teams took the request, but still shows the old state. Try again.
+    not_confirmed: Teams still shows the old state. Try again.
     refused: "Teams refused it (code %{code})."
     refused_plain: Teams refused it.
 app_menu:

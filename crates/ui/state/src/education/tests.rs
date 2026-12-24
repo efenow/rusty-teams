@@ -30,6 +30,7 @@ fn only_student_licences_turn_education_on() {
         "SPE_E5",
         "STANDARDWOFFPACK_FACULTY",
         "POWER_BI_STANDARD",
+        "SOME_STUDIO",
     ] {
         assert!(!is_student_licence(sku), "{sku}");
     }
@@ -188,6 +189,77 @@ fn an_unknown_result_ends_with_an_answer() {
         state.settle_unchecked("a", Some(status));
         assert_eq!(state.progress("a").unwrap().notice, notice);
     }
+}
+
+#[test]
+fn an_answer_without_a_state_keeps_the_warning() {
+    for action in [WorkAction::TurningIn, WorkAction::Undoing] {
+        for status in [None, Some(SubmissionStatus::Unknown)] {
+            let mut state = state();
+            let warning = Some(WorkNotice::Unchecked(action));
+            state.progress_mut("a").notice = warning.clone();
+            state.settle_unchecked("a", status);
+            assert_eq!(state.progress("a").unwrap().notice, warning);
+        }
+    }
+}
+
+#[test]
+fn an_assignment_that_left_the_list_stays_while_something_runs_on_it() {
+    let mut state = state();
+    let id = "demo-work-cells";
+    let mut list = state.work.clone();
+    list.items.retain(|item| item.assignment.id != id);
+    state.progress_mut(id).action = Some(WorkAction::TurningIn);
+    state.put_work(list.clone());
+    assert!(state.item(id).is_some());
+    state.progress_mut(id).action = None;
+    state.put_work(list);
+    assert!(state.item(id).is_none());
+}
+
+/// The shell opens a link with an update of the app state, so it must not run inside one.
+#[gpui_kit::test]
+fn a_link_of_an_assignment_opens(cx: &mut gpui_kit::TestAppContext) {
+    use app_ui_kit::render::hooks::RenderHooks;
+    use gpui_kit::AppContext as _;
+    struct Opened(Vec<String>);
+    impl gpui_kit::Global for Opened {}
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let mode = crate::app_state::Mode {
+        demo: true,
+        ..Default::default()
+    };
+    let app = cx.new(|_| crate::app_state::AppState::new(store, mode));
+    cx.update(|cx| {
+        cx.set_global(Opened(Vec::new()));
+        cx.set_global(crate::app_state::AppHandle(app.clone()));
+        cx.set_global(RenderHooks {
+            open_profile_link: |_, _, _| false,
+            jump_to_quoted: |_, _| {},
+            inline_image: |_, _| None,
+            open_link: |url, cx| {
+                let app = cx.global::<crate::app_state::AppHandle>().0.clone();
+                app.update(cx, |_, cx| cx.notify());
+                cx.global_mut::<Opened>().0.push(url.to_owned());
+            },
+            copy_link: |_, _| {},
+        });
+    });
+    let link = |url: &str| chatsvc::education::EduResource {
+        id: "l".into(),
+        kind: chatsvc::education::ResourceKind::Link,
+        name: "Archive".into(),
+        file_url: None,
+        link: Some(url.into()),
+        student_copy: false,
+    };
+    app.update(cx, |app, cx| {
+        app.open_work_resource(&link("https://example.org/a"), cx);
+        app.open_work_resource(&link("file:///etc/passwd"), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(cx.global::<Opened>().0, ["https://example.org/a"]));
 }
 
 #[test]

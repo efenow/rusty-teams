@@ -64,6 +64,7 @@ fn work(class: &str, id: &str, title: &str, due: Option<DateTime<Utc>>) -> WorkI
             resources: Vec::new(),
             submitted_resources: Vec::new(),
             feedback: None,
+            feedback_html: false,
             points: None,
         }),
     }
