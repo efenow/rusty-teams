@@ -863,3 +863,20 @@ fn saved_class_work_reads_back() {
     let text = serde_json::to_string(&work).unwrap();
     assert_eq!(serde_json::from_str::<ClassWork>(&text).unwrap(), work);
 }
+
+#[test]
+fn a_class_without_a_name_takes_the_one_of_its_team() {
+    let class = |id: &str, name: &str| EduClass {
+        id: id.into(),
+        name: name.into(),
+    };
+    let team = |id: &str, name: &str| {
+        serde_json::from_value::<graph::Team>(json!({"id": id, "displayName": name})).unwrap()
+    };
+    let mut classes = [class("a-1", ""), class("b-2", "Kept"), class("c-3", "")];
+    name_classes(
+        &mut classes,
+        &[team("A-1", "Biology"), team("b-2", "Other")],
+    );
+    assert_eq!(classes.map(|class| class.name), ["Biology", "Kept", ""]);
+}

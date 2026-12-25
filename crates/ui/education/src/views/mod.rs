@@ -256,6 +256,7 @@ impl AssignmentsPage {
             .work
             .classes
             .iter()
+            .filter(|class| !class.name.is_empty())
             .map(|class| (Some(class.id.clone()), class.name.clone()))
             .collect();
         classes.insert(0, (None, tr("education.all_classes")));

@@ -280,7 +280,7 @@ Token: Teams web's own client, audience `api://8f348934-64be-4bb2-bc16-c54c96789
 
 | Path | Method | Used for | R/W | Checked live |
 |---|---|---|---|---|
-| `/me/classes` | GET | the account's classes (`/me/assignments` is 404 here) | R | yes |
+| `/me/classes` | GET | the account's classes, without names: those come from Graph `/me/joinedTeams`, same ids (`/me/assignments` is 404 here) | R | yes |
 | `/classes/{c}/assignments?$expand=resources,categories`, `/classes/{c}/assignments/{a}?$expand=resources,categories` | GET | assignments of a class, one with its files and tags; without the tags when refused (400, 501) | R | yes, `categories` no |
 | `/classes/{c}/assignments/{a}/submissions?$expand=outcomes,resources,submittedResources`, `.../submissions/{s}?...` | GET | own submission: state, files, feedback, points | R | list yes, single no |
 | `.../submissions/{s}/setUpResourcesFolder` | POST | folder for the student's files | W | no |

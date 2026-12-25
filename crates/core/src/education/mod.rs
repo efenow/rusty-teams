@@ -64,7 +64,17 @@ pub trait WorkRemote {
 
 impl WorkRemote for Graph {
     async fn classes(&self) -> Result<Vec<EduClass>> {
-        Ok(Education::new(self.session()).classes().await?)
+        let mut classes = Education::new(self.session()).classes().await?;
+        if classes.iter().any(|class| class.name.is_empty()) {
+            match self.joined_teams().await {
+                Ok(teams) => name_classes(&mut classes, &teams),
+                Err(error) => log::warn!(
+                    "education: class names not read: {}",
+                    status_of(&error.into())
+                ),
+            }
+        }
+        Ok(classes)
     }
 
     async fn assignments(&self, class_id: &str) -> Result<Vec<Assignment>> {
@@ -157,6 +167,18 @@ pub struct ClassWork {
     /// Classes whose assignments could not be read.
     pub unread_classes: Vec<String>,
     pub loaded_at: Option<DateTime<Utc>>,
+}
+
+/// The service leaves out the names of its classes. A class is a team with the same id.
+fn name_classes(classes: &mut [EduClass], teams: &[graph::Team]) {
+    for class in classes.iter_mut().filter(|class| class.name.is_empty()) {
+        if let Some(team) = teams
+            .iter()
+            .find(|team| team.id.eq_ignore_ascii_case(&class.id))
+        {
+            class.name = team.display_name.clone();
+        }
+    }
 }
 
 /// The submission of `me` among those the account may see. An owner of a class sees everybody's:
